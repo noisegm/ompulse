@@ -75,6 +75,8 @@ test("a run takes an issue, does what it says, and notes on it what came of it",
     { ...EDIT, meanwhile: () => Object.assign(seen, l.issue()) },
     { say: "Done." },
   ]);
+  // The note below is for a checkout that is set, and is not on the PATH.
+  l.env.PATH = l.env.PATH.split(":").filter((d) => !existsSync(join(d, "checkout"))).join(":");
   const r = await l.run("run", "--issue", l.bug, ...CHECK);
   assert.equal(r.code, 0, r.err);
   const asked = l.asked[0].body.messages[1].content;

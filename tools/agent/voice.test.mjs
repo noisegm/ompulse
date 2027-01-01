@@ -882,7 +882,8 @@ test("a host of the RPC protocol holds a live call of its own", async (t) => {
   assert.match(l.asked[0].body.messages.at(-1).content, /count the files/u);
   const phases = c.frames.filter((f) => f.type === "live_phase").map((f) => f.phase);
   assert.deepEqual(phases.slice(0, 3), ["connecting", "listening", "working"]);
-  assert.ok(c.frames.some((f) => f.type === "agent_end"));
+  // The talk and the session are two programs: either may tell first.
+  await c.wait((f) => f.type === "agent_end");
   assert.deepEqual(await c.data("live_mute"), { muted: true });
   await c.data("live_stop");
   await c.wait((f) => f.type === "live_end");

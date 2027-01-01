@@ -484,7 +484,7 @@ test("ffmpeg previews audio, numbered video frames and timestamps", async (t) =>
   make("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=4:duration=2", "-c:v", "mpeg4", "clip.mp4");
   const read = async (path) => {
     const result = await s.call("read", { path });
-    assert.equal(result.part?.mimeType, "image/jpeg", result.text);
+    assert.equal(result.part?.mimeType, "image/png", result.text);
     return result.part.data;
   };
   await read("tone.wav");

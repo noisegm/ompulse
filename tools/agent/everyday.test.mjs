@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { BIN, lab, typing } from "./chat-bench.mjs";
+import { BIN, lab, typing, withoutHostLearning } from "./chat-bench.mjs";
 
 const put = (root, files, mode = 0o644) => {
   for (const [name, text] of Object.entries(files)) {
@@ -287,6 +287,7 @@ test("skills are added from a folder, and the model changes only its own", async
     { calls: [["manage_skill", { action: "delete", name: "theirs" }]] },
     { calls: [["manage_skill", { action: "save", name: "../x", about: "a", text: "b" }]] },
   ]);
+  withoutHostLearning(l);
   put(l.root, {
     "more/theirs/SKILL.md": "---\ndescription: Their way\n---\nX",
     "more/theirs/extra.txt": "E",
@@ -323,6 +324,7 @@ test("memory: an address, a question to all of it, putting it together, and by i
     { say: "done" },
     { say: "- the port is 80\n" },
   ]);
+  withoutHostLearning(l);
   const r = await l.pipe(
     "/memory add the port is 80\n/memory add port: 80\na\n/memory tidy\n/memory\n",
   );
@@ -334,7 +336,9 @@ test("memory: an address, a question to all of it, putting it together, and by i
   assert.match(answers[0], /1\. the port is 80\n.*2\. port: 80/);
   assert.equal(answers[1], "PORT 80");
   assert.match(r.out, /2 facts became 1[^]*1\. the port is 80\n/);
-  const m = await lab(t, [{ say: "x" }, { say: "y" }, { say: "- they like tea" }]);
+  const m = withoutHostLearning(
+    await lab(t, [{ say: "x" }, { say: "y" }, { say: "- they like tea" }]),
+  );
   put(m.root, { "config/config.json": JSON.stringify({ chat: { memory: true, titles: false } }) });
   await m.pipe("a\nb\n");
   assert.match((await agent(m, "rules")).out, /they like tea/);

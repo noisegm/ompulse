@@ -10,7 +10,7 @@ import { once } from "node:events";
 import zlib from "node:zlib";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
-import { lab, typing } from "./chat-bench.mjs";
+import { lab, typing, withoutHostLearning } from "./chat-bench.mjs";
 import { createHash } from "node:crypto";
 import { speak } from "./speakers.mjs";
 
@@ -1734,7 +1734,7 @@ test("after enough work a lesson is written down in a turn of its own", async (t
   const work = [{ calls: [read("greet.txt"), read("greet.txt")] }, { say: "done" }];
   const lesson = [{ calls: [["learn", { memory: "GREETINGS-ARE-SHORT" }]] }, { say: "noted" }];
   const on = { autolearn: { enabled: true, auto_continue: true, min_tool_calls: 2 } };
-  const l = await set(t, on, [...work, ...lesson]);
+  const l = withoutHostLearning(await set(t, on, [...work, ...lesson]));
   await l.pipe("a\n");
   assert.match(l.asked[0].body.messages[0].content, /write it down with `learn`/);
   assert.deepEqual(
