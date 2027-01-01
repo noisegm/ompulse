@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,17 +20,27 @@ import { join } from "node:path";
 
 import { BIN } from "./chat-bench.mjs";
 
+// A Mac keeps its shell, mkdir, cp and rm outside /usr/bin.
+const FOLDERS =
+  process.platform === "darwin" ? ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] : ["/usr/bin"];
+const SHELL = existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";
+
 // Every program of the system but its shell, so only the old one is found.
 function place(t) {
   const root = mkdtempSync(join(homedir(), ".agent-bash-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, "bin");
   mkdirSync(bin);
-  for (const name of readdirSync("/usr/bin"))
-    if (name !== "bash") symlinkSync(join("/usr/bin", name), join(bin, name));
+  const seen = new Set(["bash"]);
+  for (const folder of FOLDERS)
+    for (const name of readdirSync(folder))
+      if (!seen.has(name)) {
+        seen.add(name);
+        symlinkSync(join(folder, name), join(bin, name));
+      }
   writeFileSync(
     join(bin, "bash"),
-    `#!/bin/sh\ncase "$*" in *BASH_VERSINFO*) echo 3; exit;; esac\nexec /usr/bin/bash "$@"\n`,
+    `#!/bin/sh\ncase "$*" in *BASH_VERSINFO*) echo 3; exit;; esac\nexec ${SHELL} "$@"\n`,
   );
   chmodSync(join(bin, "bash"), 0o755);
   return {
@@ -41,13 +52,19 @@ function place(t) {
 }
 
 const PTY = `
-import os, pty, sys, time, select
+import os, pty, sys, time, select, signal
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], sys.argv[1:])
 out, said = b"", False
-end = time.time() + 230
-while time.time() < end:
+end = time.time() + float(os.environ["PTY_SECONDS"])
+late = False
+# Read to the end: on a Mac a shell whose terminal has unread output cannot finish,
+# so waitpid would never return.
+while True:
+    if not late and time.time() > end:
+        late = True
+        os.killpg(pid, signal.SIGKILL)
     if select.select([fd], [], [], 0.2)[0]:
         try: d = os.read(fd, 4096)
         except OSError: break
@@ -56,12 +73,13 @@ while time.time() < end:
     if not said and b"[y/N]" in out:
         os.write(fd, os.environ["ANSWER"].encode() + b"\\r"); said = True
 sys.stdout.write(out.decode(errors="replace"))
+if late: sys.stdout.write("\\nthe terminal run passed its deadline and was killed\\n")
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 
 async function run(env, answer) {
   const child = spawn("python3", ["-c", PTY, BIN, "bash", "-c", "echo version=$BASH_VERSION"], {
-    env: { ...env, ANSWER: answer },
+    env: { ...env, ANSWER: answer, PTY_SECONDS: "1200" },
   });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
