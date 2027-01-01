@@ -6,16 +6,16 @@ import { once } from "node:events";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, installedEnv, lab } from "./chat-bench.mjs";
 
-async function program(l, name, source) {
+async function program(l, name, source, env = { ...l.env, AGENT_PROGRAM: BIN }) {
   const at = join(l.root, name);
   mkdirSync(join(at, "node_modules"), { recursive: true });
   symlinkSync(join(import.meta.dirname, "client", "sdk"), join(at, "node_modules", "agent-sdk"));
   writeFileSync(join(at, "main.mts"), source);
   const child = spawn(process.execPath, [join(at, "main.mts")], {
     cwd: l.src,
-    env: { ...l.env, AGENT_PROGRAM: BIN },
+    env,
   });
   let out = "";
   let err = "";
@@ -71,6 +71,7 @@ await next.session.prompt("and");
 console.log(next.session.messages.length);
 await next.session.dispose();
 `,
+    installedEnv(l),
   );
   assert.equal(out, "three bullets|true\n4\n");
 });

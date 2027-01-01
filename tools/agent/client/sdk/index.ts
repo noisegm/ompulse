@@ -1,5 +1,5 @@
 // The names of omp's SDK (createAgentSession, SessionManager, Settings,
-// ModelRegistry, ...) over our program: a session is `agent chat --rpc` as a
+// ModelRegistry, ...) over our program: a session is `ompulse chat --rpc` as a
 // child, and its events are the frames of omp's RPC protocol, which are the
 // SDK's events. No dependencies; Node 23.6 or newer, or Bun, runs it as it is.
 //
@@ -28,8 +28,8 @@ export type CustomTool = {
   execute: (toolCallId: string, params: any) => unknown;
 };
 
-/** The program run: `AGENT_PROGRAM`, else `agent` from PATH. */
-const program = () => process.env.AGENT_PROGRAM ?? "agent";
+/** The program run: `AGENT_PROGRAM`, else `ompulse` from PATH. */
+const program = () => process.env.AGENT_PROGRAM ?? "ompulse";
 
 class Rpc {
   child: ChildProcess;
@@ -799,7 +799,7 @@ export type Tool = {
   execute: (toolCallId: string, params: object) => Promise<any>;
 };
 
-/** Our tools for one folder, served by `agent tools` as an MCP server. */
+/** Our tools for one folder, served by `ompulse tools` as an MCP server. */
 class ToolServer {
   #child: ChildProcess;
   #waiting = new Map<number, (x: any) => void>();

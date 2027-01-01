@@ -4,6 +4,80 @@ namespace agent
 @cli.Command(name: "ompulse", version: "0.1.0")
 priv struct Cli { priv command: Command }
 
+// Split large subcommands so each CLI derivation fits the compiler step limit.
+@derive(cli.Command)
+priv struct IssueOptions {
+    @cli.Command(positional: true, help: "Its number, or its address")
+    priv issue: str = "",
+    @cli.Command(help: "Your clone of the repository")
+    priv dir: str = ".",
+    @cli.Command(help: "Start from this Git revision, not from the newest default branch")
+    priv rev: str = "",
+    @cli.Command(help: "A command that must pass too, besides the new test")
+    priv check: str = "",
+    @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
+    priv budget: f64 = 2.0,
+    priv minutes: u64 = 30,
+    @cli.Command(help: "What commands may reach: none, local (this computer) or all")
+    priv network: str = "none",
+    @cli.Command(help: "claude if none is given, or codex, omp or local")
+    priv engine: str = "",
+    priv model: str = "",
+    @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+    priv url: str = "",
+    @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
+    priv second: str = "",
+    @cli.Command(help: "It asks for something new: build that")
+    priv wish: bool = false,
+    @cli.Command(help: "How much to think, in the engine's words, such as low or high")
+    priv think: str = "",
+    @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
+    priv with: Vec<str> = [],
+    @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
+    priv prepare: str = "",
+    @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
+    priv tidy: str = "",
+    @cli.Command(help: "The branch for the pull request; agent/issue-N if none is given")
+    priv branch: str = "",
+    @cli.Command(help: "A file of headings, one a line, that the text of the pull request must have")
+    priv template: str = "",
+    @cli.Command(help: "Go on with a run for an issue that was cut off, by its name")
+    priv resume: str = "",
+}
+
+@derive(cli.Command)
+priv struct ScanOptions {
+    @cli.Command(positional: true, help: "The repository")
+    priv dir: str = ".",
+    @cli.Command(help: "Only the change from this Git revision to --head")
+    priv base: str = "",
+    priv head: str = "HEAD",
+    @cli.Command(help: "Only what is not committed")
+    priv working: bool = false,
+    @cli.Command(help: "Only these paths. May be repeated")
+    priv include: Vec<str> = [],
+    priv exclude: Vec<str> = [],
+    @cli.Command(help: "A file in the repository that says what matters. May be repeated")
+    priv knowledge: Vec<str> = [],
+    @cli.Command(help: "A folder outside the repository for the results too")
+    priv out: str = "",
+    @cli.Command(help: "Move what is in --out aside first")
+    priv archive: bool = false,
+    priv json: bool = false,
+    priv budget: f64 = 2.0,
+    priv minutes: u64 = 30,
+    @cli.Command(help: "claude, codex, omp or local")
+    priv engine: str = "claude",
+    priv model: str = "",
+    @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
+    priv url: str = "http://127.0.0.1:11434/v1",
+    @cli.Command(help: "A stored account of the model's server")
+    priv account: str = "",
+    @cli.Command(help: "For our own use: go on with a started scan")
+    priv run: str = "",
+    priv owner: i64 = 0,
+}
+
 @derive(cli.Command)
 priv enum Command {
     /// Inspect project launch inputs without starting a model, extension or MCP.
@@ -55,76 +129,9 @@ priv enum Command {
         think: str = "",
     },
     /// Look for security vulnerabilities with read-only helpers. Exits with 1 if it finds any.
-    Scan {
-        @cli.Command(positional: true, help: "The repository")
-        dir: str = ".",
-        @cli.Command(help: "Only the change from this Git revision to --head")
-        base: str = "",
-        head: str = "HEAD",
-        @cli.Command(help: "Only what is not committed")
-        working: bool = false,
-        @cli.Command(help: "Only these paths. May be repeated")
-        include: Vec<str> = [],
-        exclude: Vec<str> = [],
-        @cli.Command(help: "A file in the repository that says what matters. May be repeated")
-        knowledge: Vec<str> = [],
-        @cli.Command(help: "A folder outside the repository for the results too")
-        out: str = "",
-        @cli.Command(help: "Move what is in --out aside first")
-        archive: bool = false,
-        json: bool = false,
-        budget: f64 = 2.0,
-        minutes: u64 = 30,
-        @cli.Command(help: "claude, codex, omp or local")
-        engine: str = "claude",
-        model: str = "",
-        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
-        url: str = "http://127.0.0.1:11434/v1",
-        @cli.Command(help: "A stored account of the model's server")
-        account: str = "",
-        @cli.Command(help: "For our own use: go on with a started scan")
-        run: str = "",
-        owner: i64 = 0,
-    },
+    Scan(ScanOptions),
     /// Show the fault of a GitHub issue with a test, mend it, and prepare a pull request.
-    Issue {
-        @cli.Command(positional: true, help: "Its number, or its address")
-        issue: str = "",
-        @cli.Command(help: "Your clone of the repository")
-        dir: str = ".",
-        @cli.Command(help: "Start from this Git revision, not from the newest default branch")
-        rev: str = "",
-        @cli.Command(help: "A command that must pass too, besides the new test")
-        check: str = "",
-        @cli.Command(help: "Stop at this many dollars. Only Claude and omp say what it costs")
-        budget: f64 = 2.0,
-        minutes: u64 = 30,
-        @cli.Command(help: "What commands may reach: none, local (this computer) or all")
-        network: str = "none",
-        @cli.Command(help: "claude if none is given, or codex, omp or local")
-        engine: str = "",
-        model: str = "",
-        @cli.Command(help: "For local: an OpenAI-style server. $$AGENT_API_KEY is its key")
-        url: str = "",
-        @cli.Command(help: "Another model that must agree with the change, such as codex or claude:opus")
-        second: str = "",
-        @cli.Command(help: "It asks for something new: build that")
-        wish: bool = false,
-        @cli.Command(help: "How much to think, in the engine's words, such as low or high")
-        think: str = "",
-        @cli.Command(help: "Take this folder along though Git ignores it, such as target. May be repeated")
-        with: Vec<str> = [],
-        @cli.Command(help: "Run this in the new checkout before all else, with the limits of the run")
-        prepare: str = "",
-        @cli.Command(help: "Run this before each check; what it changes, as a formatter does, is part of the change")
-        tidy: str = "",
-        @cli.Command(help: "The branch for the pull request; agent/issue-N if none is given")
-        branch: str = "",
-        @cli.Command(help: "A file of headings, one a line, that the text of the pull request must have")
-        template: str = "",
-        @cli.Command(help: "Go on with a run for an issue that was cut off, by its name")
-        resume: str = "",
-    },
+    Issue(IssueOptions),
     /// Read what a finished `issue` would post, and post it if you say yes.
     Post {
         @cli.Command(positional: true, help: "The run's name, as in `checkout ls`")
@@ -1006,12 +1013,12 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Review { dir, base, budget, minutes, engine, model, url, json, think } => {
             review(Review { dir: dir.clone(), base: base.clone(), limits: Limits { budget, minutes }, engine: engine_of(engine)?, model: model.clone(), url: url.clone(), json, think: think_word(think)?, me: me.clone() })?
         },
-        .Scan { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, account, run: started, owner } => {
+        .Scan(ScanOptions { dir, base, head, working, include, exclude, knowledge, out, archive, json, budget, minutes, engine, model, url, account, run: started, owner }) => {
             let kind = if !base.is_empty() { "ref_diff" } else if working { "working_tree" } else if !include.is_empty() { "scoped_path" } else { "repository" }
             let plan = ScanPlan { root: dir.clone(), target_kind: kind.clone(), include_paths: include.clone(), exclude_paths: exclude.clone(), base_revision: base.clone(), head_revision: head.clone(), knowledge_base_paths: knowledge.clone(), output_root: out.clone(), engine: engine_of(engine)?, model: model.clone(), url: url.clone(), budget, minutes, account: account.clone() }
             if started.is_empty() { scan_command(plan, started, json, archive, me)? } else { provide { Halt.Told(started.clone(), if owner > 0 { owner.to_i32() } else { Posix.pid() }) } { scan_command(plan, started, json, archive, me)? } }
         },
-        .Issue { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, tidy, branch, template, resume } => {
+        .Issue(IssueOptions { issue: which, dir, rev, check, budget, minutes, network, engine, model, url, second, wish, think, with, prepare, tidy, branch, template, resume }) => {
             if !resume.is_empty() { return issue_again(resume, Limits { budget, minutes }, if engine.is_empty() { .None } else { .Some(engine_of(engine)?) }, model, url, me)? }
             issue(Case { issue: which.clone(), dir: dir.clone(), rev: rev.clone(), check: check.clone(), limits: Limits { budget, minutes }, network: network_of(network)?, engine: engine_of(if engine.is_empty() { "claude" } else { engine.clone() })?, model: model.clone(), url: if url.is_empty() { "http://127.0.0.1:11434/v1" } else { url.clone() }, second: second.clone(), wish, think: think.clone(), with: with.clone(), prepare: prepare.clone(), tidy: tidy.clone(), branch: branch.clone(), template: template.clone(), me: me.clone() })?
         },

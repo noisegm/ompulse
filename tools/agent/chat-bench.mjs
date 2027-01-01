@@ -7,6 +7,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import assert from "node:assert/strict";
@@ -17,6 +18,17 @@ import { join, resolve } from "node:path";
 import "./keychain-bench.mjs";
 
 export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
+
+// Exercise the installed name even when the test binary is a local build.
+export function installedEnv(l) {
+  const bin = join(l.root, "bin");
+  mkdirSync(bin);
+  symlinkSync(BIN, join(bin, "ompulse"));
+  writeFileSync(join(bin, "agent"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+  const env = { ...l.env, PATH: `${bin}:${l.env.PATH}` };
+  delete env.AGENT_PROGRAM;
+  return env;
+}
 
 // Keep fixture commits independent of the host's Git identity and signing setup.
 export function fixtureGit(cwd, ...words) {

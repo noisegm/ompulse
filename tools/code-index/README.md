@@ -2,11 +2,12 @@
 
 Local code search for agents and people. Finds code by meaning, by keyword and by exact text. Nothing leaves the machine and there is no service to run.
 
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.23. It replaces the Rust version in `crates/company-os-code-index` and reads and writes the same index file.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.30. This index reads and writes the same files as the original Rust implementation.
 
 ```bash
 bash tools/code-index/build-native.sh             # once: Tree-sitter and its nine grammars, as C
 cd tools/code-index && blood build -o code-index
+export PATH="$PWD:$PATH"
 code-index search "where are retries delayed"     # indexes what changed, then searches
 code-index grep "fn main"                         # exact text; -e for a regular expression
 code-index sync --embed                           # add vectors (needs Ollama)
@@ -17,7 +18,7 @@ Keyword and exact search work immediately. Search by meaning needs vectors from 
 
 While vectors are being computed, a search waits for the pieces before it and takes about 0.8 seconds in all. If a loaded model has not answered after 2 seconds, a default search ranks by words only and says so. `--mode vector` waits for its answer.
 
-It builds on macOS, where it uses the SQLite that comes with the system, and on Linux, where it needs `clang` and SQLite's development files (`libsqlite3-dev` on Debian). The linked SQLite must support FTS5 with the trigram tokenizer and `contentless_delete=1`. The Linux runner checks the local SQLite before building.
+It builds on macOS, where it uses the SQLite that comes with the system, and on Linux, where it needs `clang` and SQLite's development files (`libsqlite3-dev` on Debian). The linked SQLite must support FTS5 with the trigram tokenizer and `contentless_delete=1`.
 
 ## Use from an agent
 

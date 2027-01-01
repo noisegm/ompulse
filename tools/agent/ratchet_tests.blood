@@ -42,7 +42,7 @@ priv fn why_not<T>(got: Result<T, Failed>) -> str { match got { .Ok(_) => "", .E
 const QUALITY: str = "{\"target\":\"quality\"}"
 
 test "a change stays only when train and held-out cases both gain" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -71,7 +71,7 @@ test "a change stays only when train and held-out cases both gain" {
 }
 
 test "a guardrail that gets worse, or that nobody can measure, stops a change" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -90,7 +90,7 @@ test "a guardrail that gets worse, or that nobody can measure, stops a change" {
 }
 
 test "a missing number is graded again, and ends the change once that does not help" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -110,7 +110,7 @@ test "a missing number is graded again, and ends the change once that does not h
 }
 
 test "a run with errors only, double rows, gaps or transcripts of held-out cases is not scored" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -138,7 +138,7 @@ test "a run with errors only, double rows, gaps or transcripts of held-out cases
 }
 
 test "an approval holds for the files and the plan it was given for" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -163,7 +163,7 @@ test "an approval holds for the files and the plan it was given for" {
 }
 
 test "rows are priced by their model, and not where its price is unknown" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -178,7 +178,7 @@ test "rows are priced by their model, and not where its price is unknown" {
 }
 
 test "what is tuned stays apart from what judges it, and paths stay in the project" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         let dir = std.test.TempDir.with_prefix("ratchet")?
         defer dir.close()?
         let root = dir.join("p")?
@@ -193,7 +193,7 @@ test "what is tuned stays apart from what judges it, and paths stay in the proje
 }
 
 test "a run is priced by what is known of its model, and a bare unknown name is not" {
-    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
         assert ratchet_price("claude-haiku-4-5", 600_000.0, 100_000.0, 1_000_000.0, 400_000.0) == .Some(1.6)
         assert ratchet_price("gpt-of-somebody", 1_000.0, 10.0, 0.0, 0.0) is .None
     }

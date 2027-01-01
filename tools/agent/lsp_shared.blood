@@ -114,7 +114,7 @@ priv struct LspGuest {
 priv struct LspCaller { sock: i32, got: std.bytes.Bytes, since: i64 }
 
 /// Sends one message, whole.
-priv fn lsp_send(sock: i32, body: str) needs { std.sys.Net, std.sys.Clock } {
+priv fn lsp_send(sock: i32, body: str) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
     let at: u64 = 0
@@ -226,7 +226,7 @@ priv fn lsp_serve(door: i32, token: str, back: str, record: str, mut server: Pee
 }
 
 /// Says one line.
-priv fn gave_line(sock: i32, word: str) -> Option<u64> needs { std.sys.Net } {
+priv fn gave_line(sock: i32, word: str) -> Option<u64> needs { std.os.Libc, std.sys.Net } {
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(std.bytes.of_str("$word\n"))
     gave(sock, bytes, 0)

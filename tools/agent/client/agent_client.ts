@@ -1,4 +1,4 @@
-// Drives `agent chat --json` from a program. No dependencies; Node 23.6 or
+// Drives `ompulse chat --json` from a program. No dependencies; Node 23.6 or
 // newer, or Bun, runs this file as it is.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -37,7 +37,7 @@ export type Tool = {
 export type Options = {
   dir?: string;
   program?: string;
-  /** Further words for `agent chat`, such as `["--model", "m"]`. */
+  /** Further words for `ompulse chat`, such as `["--model", "m"]`. */
   args?: string[];
   env?: Record<string, string | undefined>;
   tools?: Record<string, Tool>;
@@ -66,7 +66,7 @@ export class Agent {
   private constructor(opts: Options) {
     this.#opts = opts;
     const words = ["chat", opts.dir ?? ".", "--json", ...(opts.args ?? [])];
-    this.#child = spawn(opts.program ?? "agent", words, {
+    this.#child = spawn(opts.program ?? "ompulse", words, {
       env: { ...process.env, ...opts.env },
       stdio: ["pipe", "pipe", "pipe"],
     });

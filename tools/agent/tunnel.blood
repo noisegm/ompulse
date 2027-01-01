@@ -26,7 +26,7 @@ priv fn same_ends(old: str, new: str) -> (u64, u64) {
 }
 
 /// A text frame of a server to the socket, without waiting for more than it takes.
-priv fn tunnel_frame(sock: i32, body: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn tunnel_frame(sock: i32, body: [u8]) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let out = std.bytes.Bytes.new()
     out.push_byte(129u8)
     let n = body.len()
@@ -46,7 +46,7 @@ priv fn tunnel_frame(sock: i32, body: [u8]) -> bool needs { std.sys.Net, std.sys
 }
 
 /// Sends on the whole lines of what a caller was answered, or all of it.
-pub fn Caller.tunnel_flush(mut c: Caller, all: bool) needs { std.sys.Net, std.sys.Clock } {
+pub fn Caller.tunnel_flush(mut c: Caller, all: bool) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let end = c.held.len()
     if !all { while end > 0 && c.held.view_of()[end - 1] != 10 { end -= 1 } }
     if end == 0 || c.gone { return }

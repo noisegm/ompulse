@@ -161,7 +161,7 @@ priv fn read_registry() -> RegistryBoard needs { sql.Db } fails { sql.Error } {
     board
 }
 
-pub fn session_daemon(what: str, folder: str) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+pub fn session_daemon(what: str, folder: str) needs { Machine, std.sys.Random, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let root = if folder.is_empty() { "" } else { std.sys.Fs.resolve(folder)? }
     let dir = registry_dir()?
     if what == "owners" {
@@ -184,7 +184,7 @@ pub fn session_daemon(what: str, folder: str) needs { Machine, std.sys.Stdio } f
     if result is .None { fail Failed { why: "Cannot open, commit or publish session registry" } }
 }
 
-priv fn registry_store(db: str, dir: str, root: str, snapshot: bool) needs { Machine, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+priv fn registry_store(db: str, dir: str, root: str, snapshot: bool) needs { Machine, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     provide { sql.sqlite.Open(db, .{}) } {
         if snapshot {
             let board = read_registry()?

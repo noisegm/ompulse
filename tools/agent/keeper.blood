@@ -99,7 +99,7 @@ priv fn close_idle(mut w: Watcher, folder: str, before: i64) needs { Machine } {
 }
 
 /// A port nobody holds, for a program that must be told one.
-priv fn free_port() -> u16 needs { std.sys.Net } fails { Failed } {
+priv fn free_port() -> u16 needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot listen: ${kind.message()}" } }
     let port = std.sys.Net.local_port(door) ?? 0u16
     shut(loose(move door))

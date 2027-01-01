@@ -12,12 +12,14 @@ People and coding agents are welcome here. Send a short RPC conversation to both
 
 ## Build
 
-Blood 0.0.26 for the agent and 0.0.23 for the included code index. Install Git, Clang and SQLite with FTS5. Linux also needs bubblewrap for sandboxed runs. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Run commands from the repository root. The first build may fetch locked dependencies.
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) for both the agent and the included code index. Put `blood` on your `PATH` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The build runs `blood pkg fetch` in both packages to verify the locked dependencies and populate a fresh cache. For an offline build, prepare the Blood package cache and Cargo grammar archives first.
+
+You also need Git, Clang and SQLite with FTS5, the trigram tokenizer and `contentless_delete`. On ARM64 use Apple Clang 17+ or upstream Clang 18+. Linux needs SQLite development headers and bubblewrap for sandboxed runs.
 
 For isolated runs, build [Blood Issues](https://github.com/noisegm/blood-issues) first. Put its `out` directory on your `PATH`. The index build reads nine pinned crate checksums in [grammars.lock](tools/code-index/grammars.lock) and uses the Cargo cache or crates.io.
 
 ```sh
-BLOOD_23=/path/to/blood-0.0.23 BLOOD_26=/path/to/blood-0.0.26 bash build.sh
+bash build.sh
 export PATH="$PWD/out:$PATH"
 ompulse --help
 ompulse project --dir .

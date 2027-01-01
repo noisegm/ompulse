@@ -327,7 +327,7 @@ test("skip leaves setup and slash exposes commands with Tab selection and model 
   ]);
   assert.equal(r.code, 0, r.err + r.out);
   assert.doesNotMatch(r.out, /Which symbols|Which colours/);
-  assert.match(r.out, /agent setup/);
+  assert.match(r.out, /ompulse setup/);
   assert.match(r.out, /Switch the model for this chat[^\r\n]*m/);
   assert.match(r.out, /Plan changes with files locked[^\r\n]*off/);
   assert.equal(l.asked.length, 0);
@@ -434,7 +434,7 @@ test("startup.setupWizard asks once for provider, key and model", async (t) => {
     ...leave,
   ]);
   assert.match(first.out, /stored/);
-  assert.match(first.out, /agent models openrouter/);
+  assert.match(first.out, /ompulse models openrouter/);
   assert.match(first.out, /new chats start on openrouter\/some\/model/);
   assert.doesNotMatch(first.out, /sk-typed-here/);
   const hex = Buffer.from("sk-typed-here").toString("hex");

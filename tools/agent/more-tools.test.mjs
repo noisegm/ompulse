@@ -296,7 +296,7 @@ test("signing in to an MCP server, and a token that runs out", async (t) => {
     return { code, out };
   };
   const before = await run("mcp", "test", "locked");
-  assert.match(before.out, /agent mcp login locked/);
+  assert.match(before.out, /ompulse mcp login locked/);
   const signed = await run("mcp", "login", "locked");
   assert.equal(signed.code, 0, signed.out);
   const [first] = far.seen.tokens;

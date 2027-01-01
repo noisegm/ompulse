@@ -67,7 +67,7 @@ priv fn more_of(line: std.os.Fd, mut got: std.bytes.Bytes) -> bool needs { std.s
 }
 
 /// Reads one request, or says what is wrong with it.
-pub fn Caller.read(mut c: Caller) needs { std.sys.Net, std.sys.Clock } fails { Wrong } {
+pub fn Caller.read(mut c: Caller) needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Wrong } {
     let bad = Wrong { status: 400, why: "that is no request" }
     let got = std.bytes.Bytes.new()
     let end: u64 = 0
@@ -105,7 +105,7 @@ pub fn Caller.read(mut c: Caller) needs { std.sys.Net, std.sys.Clock } fails { W
     c.body.push_bytes(got.view_of()[0..size])
 }
 
-pub fn Caller.send(mut c: Caller, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } {
+pub fn Caller.send(mut c: Caller, bytes: [u8]) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     if c.gone { return }
     if c.tunnel >= 0 { c.held.push_bytes(bytes); c.tunnel_flush(false); return }
     match c.line {
@@ -115,7 +115,7 @@ pub fn Caller.send(mut c: Caller, bytes: [u8]) needs { std.sys.Net, std.sys.Cloc
 }
 
 /// The head of an answer, whose end is the end of the connection.
-pub fn Caller.begin(mut c: Caller, status: u64, kind: str, more: [str]) needs { std.sys.Net, std.sys.Clock } {
+pub fn Caller.begin(mut c: Caller, status: u64, kind: str, more: [str]) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     c.status = status
     c.kind = kind.clone()
     if c.tunnel >= 0 {
@@ -129,7 +129,7 @@ pub fn Caller.begin(mut c: Caller, status: u64, kind: str, more: [str]) needs { 
     c.send(std.bytes.of_str("$head\r\n"))
 }
 
-pub fn Caller.answer(mut c: Caller, status: u64, body: str) needs { std.sys.Net, std.sys.Clock } {
+pub fn Caller.answer(mut c: Caller, status: u64, body: str) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let bytes = std.bytes.of_str(body)
     c.begin(status, "application/json", ["Content-Length: ${bytes.len()}"])
     c.send(bytes)

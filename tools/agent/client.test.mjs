@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, installedEnv, lab } from "./chat-bench.mjs";
 import { Agent } from "./client/agent_client.ts";
 
 const PNG =
@@ -26,7 +26,7 @@ const open = (t, l, more = {}, args = []) =>
 
 test("a program asks, reads the state, and gives commands", async (t) => {
   const l = await lab(t, [{ say: "first" }, { say: "second" }]);
-  const a = await open(t, l);
+  const a = await open(t, l, { program: undefined, env: installedEnv(l) });
   const heard = [];
   a.on((e) => heard.push(e.type));
   const one = await a.prompt("one");
@@ -298,11 +298,10 @@ test("both libraries have omp's names for the session methods", async (t) => {
 });
 
 const RPC = `
-import os, sys
+import sys
 sys.path.insert(0, sys.argv[1])
 from agent_client import RpcClient
-os.environ["PATH"] = sys.argv[2] + os.pathsep + os.environ["PATH"]
-with RpcClient(provider="stand", model="m", cwd=sys.argv[3]) as client:
+with RpcClient(provider="stand", model="m", cwd=sys.argv[2]) as client:
     state = client.get_state()
     turn = client.prompt_and_wait("Reply with just the word hello")
     print(state["model"], turn.require_assistant_text())
@@ -317,7 +316,7 @@ test("the Python example of omp's rpc.md runs with the package's name changed", 
   );
   const file = join(l.root, "rpc.py");
   writeFileSync(file, RPC);
-  const words = [file, join(import.meta.dirname, "client"), dirname(BIN), l.src];
-  const { stdout } = await promisify(execFile)("python3", words, { env: l.env });
+  const words = [file, join(import.meta.dirname, "client"), l.src];
+  const { stdout } = await promisify(execFile)("python3", words, { env: installedEnv(l) });
   assert.equal(stdout, "stand/m hello\n");
 });

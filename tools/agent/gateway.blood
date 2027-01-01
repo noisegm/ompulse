@@ -174,7 +174,7 @@ priv fn reach(url: str, method: str, file: str, heads: str, peer: i32 = -1) -> F
 }
 
 /// The next bytes of the answer; false at its end.
-pub fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
+pub fn Far.more(mut f: Far) -> bool needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     while !Halt.asked() {
         // Ending here ends the request at the server, which stops generating.
         if f.peer >= 0 && hung_up(f.peer) { return false }
@@ -184,7 +184,7 @@ pub fn Far.more(mut f: Far) -> bool needs { std.sys.Process, std.sys.Clock, std.
     false
 }
 
-pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
+pub fn Far.line(mut f: Far) -> Option<str> needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     let seen: u64 = 0
     while true {
         for k in seen..f.got.len() {
@@ -206,7 +206,7 @@ pub fn Far.line(mut f: Far) -> Option<str> needs { std.sys.Process, std.sys.Cloc
 
 pub fn Far.end(move f: Far) needs { std.sys.Process } { let Far { child, .. } = move f; child.abort() }
 
-pub fn Far.rest(mut f: Far) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
+pub fn Far.rest(mut f: Far) -> str needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Net, Halt } {
     while f.got.len() < MOST_BODY && f.more() {}
     std.text.from_utf8_lossy(f.got.view_of())
 }

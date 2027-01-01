@@ -392,8 +392,8 @@ test("migrate, import, logout and list", async (t) => {
   );
   assert.match(two.find((r) => r.provider === "anthropic").why, /subscription/);
   // A sign-in is named as omp names it, and left where its vendor keeps it.
-  assert.match(two.find((r) => r.provider === "openai-codex").why, /agent login codex/);
-  assert.match(two.find((r) => r.provider === "anthropic").why, /agent login claude/);
+  assert.match(two.find((r) => r.provider === "openai-codex").why, /ompulse login codex/);
+  assert.match(two.find((r) => r.provider === "anthropic").why, /ompulse login claude/);
   assert.equal((await home.run(["broker", "logout", "openrouter"])).code, 0);
   // omp's shape, `[{id, name}]`, with the kept accounts beside each.
   const listed = JSON.parse((await home.run(["broker", "list", "--json"])).out);

@@ -17,7 +17,7 @@ priv fn Full.newest(f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
 }
 
 /// Call it often during a turn.
-pub fn View.scrolls(mut v: View) needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Clock, Person } fails { Failed } {
+pub fn View.scrolls(mut v: View) needs { std.os.Libc, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Clock, Person } fails { Failed } {
     if !v.full.on { return }
     // A question that had the whole screen is gone.
     let again = (try std.sys.Fs.remove("${v.full.log}.redraw")) is .Ok(_)

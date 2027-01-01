@@ -1,4 +1,4 @@
-"""Drives `agent chat --json` from a program. Python 3.9 or newer, nothing else.
+"""Drives `ompulse chat --json` from a program. Python 3.9 or newer, nothing else.
 
     with Agent(dir="project", args=["--model", "m"]) as a:
         print(a.prompt("What does this do?").text)
@@ -60,7 +60,7 @@ class Agent:
     def __init__(
         self,
         dir: str = ".",
-        program: str = "agent",
+        program: str = "ompulse",
         args: Optional[list] = None,
         env: Optional[dict] = None,
         tools: Optional[dict] = None,

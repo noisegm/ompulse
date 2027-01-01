@@ -47,7 +47,7 @@ pub struct Paused { pub id: str, pub session: str, pub url: str }
 
 pub fn cdp_open(url: str) -> Cdp needs { Machine } fails { Failed } { Cdp { ws: ws_open(url)? } }
 
-pub fn Cdp.close(c: Cdp) needs { std.sys.Net } { shut(c.ws.sock) }
+pub fn Cdp.close(c: Cdp) needs { std.os.Libc, std.sys.Net } { shut(c.ws.sock) }
 
 priv fn Cdp.send(mut c: Cdp, session: str, method: str, params: str) -> u64 needs { Machine } fails { Failed } {
     c.sent += 1

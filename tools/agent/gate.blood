@@ -89,7 +89,7 @@ priv fn Way2.open(mut w: Way2, r: Reachable, only: [str], own: [str]) needs { st
 }
 
 /// Moves what it can; true if anything moved.
-priv fn Way2.pump(mut w: Way2, r: Reachable, only: [str], own: [str]) -> bool needs { std.sys.Net, std.sys.Dns } {
+priv fn Way2.pump(mut w: Way2, r: Reachable, only: [str], own: [str]) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Dns } {
     let moved = false
     if !w.closing && w.up.len() < MOST_HELD {
         let opening = w.server < 0
@@ -145,7 +145,7 @@ pub fn gate_open(reach: Reachable) -> (WebGate, u16) needs { std.sys.Net } fails
 }
 
 /// One pass over all connections; waits a moment if there was nothing to do.
-pub fn WebGate.turn(mut g: WebGate) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+pub fn WebGate.turn(mut g: WebGate) needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let moved = false
     let fd = std.os.from_raw(g.door)
     let new = try std.sys.Net.accept_nonblocking(fd)

@@ -11,7 +11,10 @@ folder itself, as omp does.
 It needs [`checkout`](https://github.com/noisegm/blood-issues) and [`code-index`](../code-index) on the
 `PATH`. The index is included. Install Blood Issues for checkout support.
 
-    blood build -o ompulse
+From the repository root, run the [build script](../../build.sh) with Blood 0.0.30.
+
+    bash build.sh
+    export PATH="$PWD/out:$PATH"
 
 ### Change the running Blood Chat display
 
@@ -1024,7 +1027,7 @@ list. “Installed” refers to the local client. The picker checks for a stored
 OAuth session locally and contacts no provider. Vendor subscriptions stay
 with their client. For example, after signing in to Codex, run
 `ompulse chat --engine codex`. If a configured default needs browser sign-in, open
-`agent` at a terminal and use `/login` before sending a message.
+`ompulse chat` at a terminal and use `/login` before sending a message.
 
 For a provider that supports OAuth discovery, dynamic client registration and
 PKCE, enable browser sign-in in your own `config.json`.
@@ -1533,7 +1536,7 @@ helper. If a module changed since it was loaded, or the program cannot start,
 the calls it guarded are refused. The same holds for `tool_result`,
 `before_subagent_spawn` and `before_provider_request` handlers.
 
-`ompulse run` takes `-e`, `--flag` and the project's trusted modules, and `agent
+`ompulse run` takes `-e`, `--flag` and the project's trusted modules, and `ompulse
 resume` loads the same again. A module that did not load may have guarded
 something, so a run does not start without it unless given `--allow-unloaded`;
 a chat goes on and says that its guard is not in force. Without `bun` or `node`
@@ -1591,7 +1594,8 @@ have no models to fall back on, so no `retry_fallback` events come from them.
 
 [client/agent_client.ts](client/agent_client.ts) and
 [client/agent_client.py](client/agent_client.py) drive a chat from a program,
-each one file without dependencies:
+each one file without dependencies. Both launch `ompulse` from your `PATH`.
+Pass `program` to use a different executable.
 
 ```ts
 const a = await Agent.start({ dir: "project", args: ["--model", "m"] });
@@ -1610,7 +1614,7 @@ written for omp uses `--mode rpc`, below.
 `Settings`, `ModelRegistry`, the `discover…` helpers, `createTools`,
 `BUILTIN_TOOLS`, `buildSystemPrompt`, and the `/sdk` entry), so the examples of
 omp's `sdk.md` run with only the package's name changed. It runs our program as
-a child, one for each session (`AGENT_PROGRAM`, else `agent` from PATH), over
+a child, one for each session (`AGENT_PROGRAM`, else `ompulse` from PATH), over
 `--mode rpc`, whose frames are its events. Inline extension factories run in
 your process: events (a `tool_call` can be blocked), tools, commands, and what
 they ask of `pi` and `ctx.ui` go to and fro over a socket.
@@ -1709,7 +1713,7 @@ Where it differs from omp, because this agent works differently:
 
 `chat --engine acp:NAME --network all` drives a maker's own agent program over
 the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
-(`ompulse acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
 (`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
 is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
@@ -2591,15 +2595,24 @@ instructions.
 
 ## Tests
 
-    blood build -o agent && node --test
+Build both programs from the [repository root](../../README.md#build). Set
+`CHECKOUT_BIN` to the absolute path of Blood Issues’ `out/checkout`. From the
+repository root, run the Blood tests and Node integration suites with Node 24
+and Python 3.9+.
 
-A stand-in model plays the steps, so the tests make no paid model calls.
-The CLI suite uses both `checkout` and `code-index` (for `code_grep`). On Linux
-run `bash tools/test-linux.sh agent issues relay` from the repository root.
-This builds the dependencies, checks Bubblewrap and runs the CLI, Issues and
-browser relay suites. See the Linux prerequisites.
-When running manually, point `CHECKOUT_BIN` and `CODE_INDEX_BIN` at the built
-executables using absolute paths.
+```sh
+export AGENT_BIN="$PWD/out/ompulse" CODE_INDEX_BIN="$PWD/out/code-index"
+export PATH="$PWD/out:$PATH"
+(cd tools/code-index && blood test && node --test cli.test.mjs)
+(cd tools/agent && blood test && node --test --test-concurrency=2)
+```
+
+The chat tests use a stand-in model. The media tests need FFmpeg. Use
+`node --test client.test.mjs sdk-package.test.mjs rpc-more.test.mjs` inside
+`tools/agent` to focus on client startup, RPC, word completion and retry
+cancellation. On Linux, isolated commands also require working bubblewrap.
+The cross-project suites use `FLYWHEEL_BIN`, `ISSUES_BIN` and a sibling
+Ternfusion checkout or `BT_AGENTS_SOURCE`.
 
 The browser tests use temporary profiles and a local Chrome or Chromium
 installation. Set `CHROME_BIN` for an executable outside the standard locations.

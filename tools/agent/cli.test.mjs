@@ -27,6 +27,11 @@ const CHECKOUT = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "../ch
 test("ompulse help uses the installed command name", () => {
   const help = execFileSync(BIN, ["--help"], { encoding: "utf8" });
   assert.match(help, /^Usage: ompulse\b/m);
+  for (const [name, flag] of [["issue", "--template"], ["scan", "--knowledge"]]) {
+    const sub = execFileSync(BIN, [name, "--help"], { encoding: "utf8" });
+    assert.ok(sub.includes(`Usage: ompulse ${name}`), sub);
+    assert.ok(sub.includes(flag), sub);
+  }
 });
 
 /** A folder with a project in it, and places of our own for everything else. */

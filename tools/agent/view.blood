@@ -211,14 +211,14 @@ pub fn bare(text: str) -> str {
     out
 }
 
-pub fn columns() -> u64 needs { std.sys.Tty } {
+pub fn columns() -> u64 needs { std.os.Libc, std.sys.Tty } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
     let size = try std.sys.Tty.winsize(tty)
     match size { .Ok(s) if s.cols > 0 => s.cols.to_u64(), _ => 80 }
 }
 
-pub fn screen_rows() -> u64 needs { std.sys.Tty } {
+pub fn screen_rows() -> u64 needs { std.os.Libc, std.sys.Tty } {
     let tty: std.os.Fd = std.os.from_raw(1i32)
     defer { let _ = std.os.into_raw(move tty) }
     let size = try std.sys.Tty.winsize(tty)
@@ -226,7 +226,7 @@ pub fn screen_rows() -> u64 needs { std.sys.Tty } {
 }
 
 /// Starts on a new answer.
-pub fn View.begin(mut v: View) needs { std.sys.Clock, std.sys.Tty } {
+pub fn View.begin(mut v: View) needs { std.os.Libc, std.sys.Clock, std.sys.Tty } {
     // Beyond this, lines are hard to read.
     v.paint = Paint { look: v.look.clone(), cols: if v.screen { std.num.min(columns(), 100) } else { 1_000_000 }, links: v.screen && v.links, urls: v.urls, claimed: v.claimed.clone(), root: v.root.clone() }
     v.began = std.sys.Clock.wall().ns

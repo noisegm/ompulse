@@ -91,23 +91,24 @@ priv const UNSETTLED_NS: i64 = 2_000_000_000
 /// unchanged. Gitignore rules apply even outside a git repository. As in Git, a
 /// checkout inside this one is not part of it: it is often a copy of the same code.
 pub fn Tree.scan(root: str, previous: Tree) -> Tree needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
-    let options = walk.Options.new([root.clone()])
+    let options = walk.Options.from_strs([root.clone()])
     options.hidden = true
     options.gitignore = .Always
     options.global_ignore = walk.resolve_global_ignore_env()
-    let walker = walk.Walk.new(options)
+    let walker = walk.Walk.new(move options)
     let paths: Vec<str> = []
     let nested: Option<str> = .None
     while walker.next() is .Some(entry) {
-        if nested is .Some(folder) && entry.rel.starts_with(folder) { continue }
-        if entry.kind is .Dir && (std.sys.Fs.exists(std.path.join(root, "${entry.rel}/.git")) ?? false) {
-            nested = .Some("${entry.rel}/")
+        let rel = entry.rel.to_str() ?? continue
+        if nested is .Some(folder) && rel.starts_with(folder) { continue }
+        if entry.kind is .Dir && (std.sys.Fs.exists(std.path.join(root, "${rel}/.git")) ?? false) {
+            nested = .Some("${rel}/")
             // Also saves listing it, where its name can be said as a pattern.
-            if is_plain(entry.rel) { walker.opts.excludes.push(walk.Glob.parse("/${entry.rel}/*")) }
+            if is_plain(rel) { walker.opts.excludes.push(walk.Glob.parse("/${rel}/*")) }
             continue
         }
-        if !(entry.kind is .File) || entry.name == ".git" { continue }
-        paths.push(entry.rel.clone())
+        if !(entry.kind is .File) || name_of(rel) == ".git" { continue }
+        paths.push(rel)
     }
     // An unreadable folder must not look like a deleted one.
     if walker.all_errors().len() > 0 { fail Failed { why: "cannot read ${walker.all_errors()[0]}" } }

@@ -69,7 +69,7 @@ priv fn reach_keeper(folder: str) -> Option<i32> needs { Machine, std.sys.Net } 
 }
 
 /// Sends all of it, however long that takes; false if they are gone.
-priv fn give_all(sock: i32, text: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn give_all(sock: i32, text: str) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let b = std.bytes.Bytes.new()
     b.push_bytes(std.bytes.of_str(text))
     let from: u64 = 0
@@ -249,7 +249,7 @@ priv fn Common.answers(mut c: Common, sock: i32, line: str) {
     for g in mut c.guests { if g.sock == sock { g.out.push_bytes(std.bytes.of_str("$line\n")) } }
 }
 
-priv fn Common.hears_guest(mut c: Common, k: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn Common.hears_guest(mut c: Common, k: u64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let said = came(c.guests[k].sock, mut c.guests[k].got)
     if said is .End { c.guests[k].gone = true; return true }
     if said is .Nothing {
