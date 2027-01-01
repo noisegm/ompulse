@@ -1,7 +1,7 @@
 // omp's words for a few commands and flags.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, PTY, lab } from "./chat-bench.mjs";
@@ -48,7 +48,7 @@ test("--alias writes a shortcut for a profile into the shell's start file", asyn
   assert.equal(r.status, 0, r.stderr);
   const rc = readFileSync(join(l.env.HOME, ".zshrc"), "utf8");
   assert.match(rc, /^# mine\n/);
-  assert.match(rc, /\nalias work='"[^"]*agent" chat --profile=deep'\n/);
+  assert.equal(rc, `# mine\nalias work='"${realpathSync(BIN)}" chat --profile=deep'\n`);
   assert.notEqual(run(l, "--alias", "work", "--profile", "deep").status, 0);
   assert.notEqual(run(l, "--alias", "a b", "--profile", "deep").status, 0);
   assert.notEqual(run(l, "--alias", "other").status, 0);
