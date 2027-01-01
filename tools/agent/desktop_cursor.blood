@@ -216,6 +216,8 @@ priv fn Shop.ring_at(s: Shop, place_text: str) needs { Machine } fails { Failed 
     let pid_file = std.path.join(s.desk(), "cursor.pid")
     let pid: i32 = (std.num.parse_u64(file_text(pid_file) ?? "") ?? 0).to_i32()
     if pid <= 0 || !Posix.alive(pid) {
+        // With no ring on the screen there is none to take away.
+        if place_text.is_empty() { return }
         let owner = if s.owner > 0 { s.owner } else { Posix.pid() }
         let program: Vec<str> = if std.os.linux() { ["/usr/bin/python3", "-I", "-c", CURSOR.clone()] } else { [mac_built("cursor", "m", CURSOR_M, ["-fobjc-arc", "-framework", "Cocoa"])?] }
         let cmd = std.sys.command(program[0])
