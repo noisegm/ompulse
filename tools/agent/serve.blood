@@ -48,7 +48,7 @@ pub fn Shop.answer(s: Shop, line: str, mut far: Outside) -> Option<str> needs { 
         "tools/call" => {
             let input = if r.params.arguments is .Null { "{}" } else { r.params.arguments.encode() }
             let went = try s.act(r.id.encode(), r.params.name, input, mut far)
-            let text = match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }
+            let text = s.shaped(r.id.encode(), r.params.name, input, match went { .Ok(t) => t.clone(), .Err(e) => e.why.clone() }, "")
             if picture_in(text) is .Some(p) {
                 let words = picture_words(text)
                 let more = if words.is_empty() { "" } else { ",{\"type\":\"text\",\"text\":${std.json.encode(words)}}" }

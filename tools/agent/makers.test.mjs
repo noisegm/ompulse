@@ -144,6 +144,8 @@ subq api.subq.ai SUBQ_API_KEY
 
 test("every provider with a key has its address and its variable", async (t) => {
   const h = home(t);
+  // Check the credential mapping even for the provider paused by default.
+  h.settings({ auth: { unpausedProviders: ["inception"] } });
   const wrong = [];
   for (const line of KNOWN.trim().split("\n")) {
     const [name, host, variable] = line.split(" ");

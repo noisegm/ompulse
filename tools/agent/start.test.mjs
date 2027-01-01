@@ -181,15 +181,12 @@ test("a settings file with a name nothing reads still loads, with a warning once
   assert.equal(l.run(["config", "get", "chat.model"]).stderr, "");
 });
 
-test("a setting nothing here reads yet is said so, and renamed ones work", (t) => {
+test("every setting of omp is taken without a word, and renamed ones work", (t) => {
   const l = lab(t);
-  const set = (...a) => l.run(["config", "set", ...a]);
-  const weekly = set("claudeResets.autoRedeemWeekly", "yes");
+  const weekly = l.run(["config", "set", "claudeResets.autoRedeemWeekly", "yes"]);
   assert.equal(weekly.status, 0, weekly.stderr);
-  assert.match(weekly.stderr, /claudeResets\.autoRedeemWeekly has no effect here yet/u);
-  assert.match(set("mnemopi.embeddingModel", "m").stderr, /use bank\.embed/u);
-  const after = l.run(["config", "get", "chat.model"]).stderr;
-  assert.equal(after.match(/has no effect here yet/gu).length, 2, after);
+  assert.equal(weekly.stderr, "");
+  assert.notEqual(l.run(["config", "set", "claudeResets.autoRedeemWeekly", "maybe"]).status, 0);
   // omp's name, in a file as omp writes it and through `config set`.
   const file = join(l.src, "lines.txt");
   writeFileSync(file, "one\n");
@@ -198,7 +195,7 @@ test("a setting nothing here reads yet is said so, and renamed ones work", (t) =
   const plain = l.run(["read", file]);
   assert.equal(plain.stderr, "");
   assert.doesNotMatch(plain.stdout, /1/u);
-  assert.match(set("readLineNumbers", "true").stderr, /is read\.lineNumbers here/u);
+  assert.match(l.run(["config", "set", "readLineNumbers", "true"]).stderr, /is read\.lineNumbers here/u);
   assert.match(l.run(["read", file]).stdout, /1/u);
 });
 

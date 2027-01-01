@@ -219,6 +219,8 @@ pub struct Worker { pub engine: Engine, pub model: str, pub url: str, pub me: st
 
 pub fn worker_of(root: str, h: Helpers) -> Worker needs { Machine } {
     let named = (settings(root, "") ?? return Worker { engine: h.engine, model: h.model.clone(), url: h.url.clone(), me: h.me.clone() }).word("", "memory", "worker", "")
+    // omp's server for the memory counts only where its models are `remote`.
+    if memory_kind(root) == "bank" && knob_word(root, "bank", "llm_mode", "online") == "remote" && !knob_word("", "mnemopi", "llmBaseUrl", "").is_empty() { named = "mnemopi-llm/$named" }
     let word = if named.is_empty() { named } else { kept_home(root, "", h.model, named) }
     if word.is_empty() { return Worker { engine: h.engine, model: if h.engine is .Claude { "haiku" } else { h.model.clone() }, url: h.url.clone(), me: h.me.clone() } }
     let first = std.text.split(word, ":")[0].clone()

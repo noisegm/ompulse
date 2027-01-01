@@ -1,0 +1,563 @@
+namespace agent
+
+// `codexResets` and `claudeResets`: saved resets of a plan's limits. One may be
+// spent when a limit ends a turn, or shortly before it expires unused. Codex's
+// own program spends Codex's; the accounts that omp holds go through
+// `omp usage reset`. No token of an account passes through here. Nothing is
+// spent unless the person agreed: each time, or for good with a key of `yes`.
+
+// omp's times and shares, in seconds: a limit is used up from RESET_FULL on; a
+// reset about to expire is worth spending from RESET_USED on; RESET_LAST before
+// its end it is spent in any case; RESET_PAUSE lies between two tries for an
+// account; after "nothing to reset" it rests for RESET_REST.
+priv const RESET_FULL: f64 = 0.999
+priv const RESET_USED: f64 = 0.25
+priv const RESET_LAST: i64 = 300
+priv const RESET_PAUSE: i64 = 60
+priv const RESET_REST: i64 = 1_800
+// How often a chat looks for resets about to expire: with a key of `yes` or the
+// fireworks on, and with keys that are only unset.
+priv const RESET_LOOK: i64 = 300
+priv const RESET_LOOK_UNSET: i64 = 21_600
+
+/// A limit of an account: `5h`, `weekly`, `fable`, or the maker's own name. How
+/// much of it is used (below 0 is unknown), when it starts anew (0 is unknown),
+/// and the longest that can be away.
+pub struct ResetLimit { pub id: str, pub used: f64, pub at: i64, pub most: i64 }
+
+/// A saved reset: when it expires (0 is not said), what it clears, what the
+/// maker says it is blocked by, and whether it takes a used up limit to spend it.
+pub struct ResetGrant { pub id: str, pub ends: i64 = 0, pub clears: Vec<str> = [], pub blocking: Vec<str> = [], pub needs_limit: bool = false, pub program: str = "", pub left: u64 = 1, pub usable: bool = true, pub used: Vec<(str, f64)> = [] }
+
+/// An account with its saved resets, the one to spend next apart. `target` is
+/// omp's name for it, or empty for the account of Codex's own program.
+pub struct ResetAccount { pub maker: str, pub key: str, pub label: str, pub target: str = "", pub plan: str = "", pub saved: u64 = 0, pub next: Option<ResetGrant> = .None, pub others: Vec<ResetGrant> = [], pub limits: Vec<ResetLimit> = [] }
+
+/// The settings of one maker. Each window is `yes`, `no` or `unset`.
+pub struct ResetRules { pub five: str = "unset", pub weekly: str = "unset", pub fable: str = "no", pub wait: i64 = 3_600, pub keep: u64 = 0, pub horizon: i64 = 43_200, pub salvage: bool = true }
+
+/// One reset that may be spent: for which window, and whether that is agreed.
+pub struct ResetStep { pub account: ResetAccount, pub grant: ResetGrant, pub window: str, pub agreed: bool, pub key: str, pub blocked: Vec<str>, pub wait: i64, pub wider: bool = false }
+
+@derive(std.Json)
+pub struct ResetTried { pub key: str, pub account: str, pub at: i64, pub again: i64 = 0 }
+@derive(std.Json)
+pub struct ResetSeen { pub account: str, pub plan: str = "", pub saved: i64 = -1, pub used: f64 = -1.0, pub next: i64 = 0 }
+@derive(std.Json)
+pub struct ResetState { pub swept: i64 = 0, pub tried: Vec<ResetTried> = [], pub seen: Vec<ResetSeen> = [] }
+
+priv fn reset_part(maker: str) -> str { if maker == "codex" { "codexResets" } else { "claudeResets" } }
+
+priv fn reset_mode(v: std.json.Value, key: str) -> str { let w = text_at(v, key); if one_of(["yes", "no"], w) { w } else { "unset" } }
+priv fn reset_rule(v: std.json.Value, key: str, usual: f64) -> f64 { std.num.max(dig(v, [key.clone()]).as_f64() ?? usual, 0.0) }
+
+pub fn reset_rules(maker: str, v: std.json.Value) -> ResetRules {
+    ResetRules {
+        five: reset_mode(v, "autoRedeem5h"), weekly: reset_mode(v, "autoRedeemWeekly"), fable: if maker == "codex" { "no" } else { reset_mode(v, "autoRedeemFable") },
+        wait: (reset_rule(v, "minBlockedMinutes", 60.0) * 60.0).to_i64(), keep: reset_rule(v, "keepCredits", 0.0).to_u64(),
+        horizon: (reset_rule(v, "salvageHorizonHours", 12.0) * 3_600.0).to_i64(), salvage: maker != "codex" || (dig(v, ["expirySalvage"]).as_bool() ?? true),
+    }
+}
+
+pub fn ResetRules.any(r: ResetRules, word: str) -> bool { r.five == word || r.weekly == word || r.fable == word }
+
+/// What the person said about a window. One that is not known needs both.
+pub fn ResetRules.mode(r: ResetRules, window: str) -> str {
+    match window {
+        "5h" => r.five.clone(), "weekly" => r.weekly.clone(), "fable" => r.fable.clone(),
+        _ => if r.five == "no" || r.weekly == "no" { "no" } else if r.five == "yes" && r.weekly == "yes" { "yes" } else { "unset" },
+    }
+}
+
+/// Whether it gives back Fable's own weekly limit and not the common one.
+priv fn ResetGrant.for_fable(g: ResetGrant) -> bool { g.clears.contains("fable") && !g.clears.contains("weekly") }
+
+/// The window whose key is asked before this is spent on those limits.
+priv fn ResetGrant.window(g: ResetGrant, limits: [str]) -> str {
+    if g.for_fable() { return "fable" }
+    if limits.is_empty() { return "" }
+    for l in limits { if l != "5h" { return "weekly" } }
+    "5h"
+}
+
+priv fn ResetState.tried_it(s: ResetState, key: str, account: str, now: i64, last: bool) -> bool {
+    for t in s.tried {
+        if t.key == key && (t.again == 0 || now < t.again) { return true }
+        if t.account == account && !last && now - t.at < RESET_PAUSE { return true }
+    }
+    false
+}
+
+/// What of an account's limits is used up, as its report and its grant say.
+priv fn ResetAccount.blocked(a: ResetAccount, g: ResetGrant) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in a.limits { if l.used >= RESET_FULL { out.push(l.id.clone()) } }
+    for (id, used) in g.used { if used >= RESET_FULL && !out.contains(id) { out.push(id.clone()) } }
+    for id in g.blocking { if !out.contains(id) { out.push(id.clone()) } }
+    out
+}
+
+priv fn ResetAccount.limit(a: ResetAccount, id: str) -> Option<ResetLimit> {
+    for l in a.limits { if l.id == id { return .Some(l.clone()) } }
+    .None
+}
+
+/// The reset that would let a turn go on which a limit ended, or none. `told`
+/// gets what the person should know of one that is kept back.
+pub fn reset_for_block(accounts: [ResetAccount], r: ResetRules, s: ResetState, now: i64, mut told: Vec<str>) -> Option<ResetStep> {
+    let best: Option<ResetStep> = .None
+    for a in accounts {
+        let g = a.next ?? continue
+        if !g.usable || g.left < 1 || a.saved < 1 + r.keep || g.ends > 0 && g.ends <= now { continue }
+        let blocked = a.blocked(g)
+        if blocked.is_empty() { continue }
+        let ends: i64 = 0
+        let sound = true
+        for id in blocked {
+            let l = a.limit(id)
+            // It must clear all that is in the way, and when that ends by itself must be known.
+            if !g.clears.contains(id) || l is .None { sound = false; break }
+            if l is .Some(x) { if x.at <= now || x.at - now > x.most { sound = false; break }; ends = std.num.max(ends, x.at) }
+        }
+        if !sound || g.program == "juniper_tide" && !(blocked.len() == 1 && blocked[0] == "5h") { continue }
+        let window = g.window(blocked)
+        let mode = r.mode(window)
+        if mode == "no" || window == "fable" && !blocked.contains("fable") || ends - now < r.wait { continue }
+        let key = "${a.key}|blocked|${g.id}|${if a.maker == "codex" { 0 } else { g.left }}|${ends / 600}"
+        if s.tried_it(key, a.key, now, false) { continue }
+        let wider = false
+        for c in g.clears { if a.maker != "codex" && !blocked.contains(c) && a.limit(c) is .Some(_) { wider = true } }
+        // A wider one is not for a small need while a narrower one is saved too.
+        let narrower = false
+        for o in a.others {
+            let fits = wider && o.usable && o.left > 0 && (o.ends == 0 || o.ends > now)
+            for id in blocked { if !o.clears.contains(id) { fits = false } }
+            for c in o.clears { if !blocked.contains(c) && a.limit(c) is .Some(_) { fits = false } }
+            if fits { narrower = true }
+        }
+        if narrower { told.push("${a.label} has a saved reset for just this limit, but the next one to be spent clears more; choose with `omp usage reset`"); continue }
+        let step = ResetStep { account: a.clone(), grant: g.clone(), window, agreed: mode == "yes", key, blocked, wait: ends - now, wider }
+        if best is .Some(b) && !step.before(b) { continue }
+        best = .Some(step)
+    }
+    best
+}
+
+/// Which of two is spent: the agreed one, the one that clears no more than it
+/// must, the one that expires first, the larger store, the longer wait.
+priv fn ResetStep.before(x: ResetStep, y: ResetStep) -> bool {
+    if x.agreed != y.agreed { return x.agreed }
+    if x.wider != y.wider { return y.wider }
+    let (a, b) = (if x.grant.ends == 0 { 9_000_000_000 } else { x.grant.ends }, if y.grant.ends == 0 { 9_000_000_000 } else { y.grant.ends })
+    if a != b { return a < b }
+    if x.account.saved != y.account.saved { return x.account.saved > y.account.saved }
+    x.wait > y.wait
+}
+
+/// The resets that expire soon and would still give something back, the
+/// soonest first.
+pub fn resets_expiring(accounts: [ResetAccount], r: ResetRules, s: ResetState, now: i64) -> Vec<ResetStep> {
+    let out: Vec<ResetStep> = []
+    if !r.salvage { return out }
+    for a in accounts {
+        let g = a.next ?? continue
+        if !g.usable || g.left < 1 || a.saved < 1 || g.ends <= now { continue }
+        let last = g.ends - now <= RESET_LAST
+        if !last && (g.ends - now > r.horizon || a.maker != "codex" && (g.program != "cedar_ember" || a.saved < 1 + r.keep)) { continue }
+        let blocked = a.blocked(g)
+        let sound = true
+        for id in blocked { if !g.clears.contains(id) { sound = false } }
+        if !sound || g.program == "juniper_tide" && !(blocked.is_empty() || blocked.len() == 1 && blocked[0] == "5h") { continue }
+        // The fullest limit it clears; of two alike, the longer one.
+        let most: f64 = -1.0
+        let which: str = ""
+        for l in a.limits { if g.clears.contains(l.id) && (l.used > most || l.used == most && l.used >= 0.0 && l.id != "5h") { most = l.used; which = l.id.clone() } }
+        if a.maker != "codex" && most < 0.0 || !last && most < RESET_USED || g.for_fable() && most <= 0.0 { continue }
+        let about: Vec<str> = []
+        if !which.is_empty() { about.push(which) }
+        let window = g.window(about)
+        let mode = r.mode(window)
+        if mode == "no" || g.needs_limit && blocked.is_empty() { continue }
+        let key = "${a.key}|expiring|${g.id}|${if a.maker == "codex" { 0 } else { g.left }}|${g.ends}"
+        if s.tried_it(key, a.key, now, last) { continue }
+        out.push(ResetStep { account: a.clone(), grant: g.clone(), window, agreed: mode == "yes", key, blocked: [], wait: g.ends - now })
+    }
+    std.Vec.sort_by(mut out) { x, y => x.wait.cmp(y.wait) }
+    out
+}
+
+/// "3 d 4 h", "2 h 10 min" or "5 min".
+priv fn reset_span(seconds: i64) -> str {
+    let m = std.num.max(seconds / 60, 1)
+    if m >= 1_440 { "${m / 1_440} d ${m % 1_440 / 60} h" } else if m >= 60 { "${m / 60} h ${m % 60} min" } else { "$m min" }
+}
+
+priv fn reset_name(id: str) -> str { match id { "5h" => "5-hour limit", "weekly" => "weekly limit", "fable" => "weekly Fable limit", _ => "limit $id" } }
+priv fn reset_maker(maker: str) -> str { if maker == "codex" { "Codex" } else { "Claude" } }
+
+// Reading the accounts.
+
+priv fn reset_number(v: std.json.Value, key: str) -> f64 { dig(v, [key.clone()]).as_f64() ?? -1.0 }
+
+/// The accounts as Codex's own program tells them: one, or none.
+pub fn resets_of_codex(v: std.json.Value) -> Vec<ResetAccount> {
+    let limits = dig(v, ["rateLimitsByLimitId", "codex"])
+    if limits is .Null { limits = dig(v, ["rateLimits"]) }
+    let store = dig(v, ["rateLimitResetCredits"])
+    let saved = reset_number(store, "availableCount")
+    if limits is .Null || saved < 0.0 { return [] }
+    let a = ResetAccount { maker: "codex", key: "codex|${text_at(v, "accountId")}", label: "your Codex account", plan: text_at(limits, "planType"), saved: saved.to_u64() }
+    for (name, usual) in [("primary", "5h"), ("secondary", "weekly")] {
+        let w = dig(limits, [name.clone()])
+        if w is .Null { continue }
+        let id = match reset_number(w, "windowDurationMins").to_i64() { 10_080 => "weekly", 300 => "5h", _ => usual.clone() }
+        a.limits.push(reset_limit(id, reset_number(w, "usedPercent") / 100.0, std.num.max(reset_number(w, "resetsAt"), 0.0).to_i64()))
+    }
+    let next = ResetGrant { id: "", clears: ["5h", "weekly"] }
+    for c in parts_of(dig(store, ["credits"])) {
+        let ends = std.num.max(reset_number(c, "expiresAt"), 0.0).to_i64()
+        if text_at(c, "status") != "available" || ends == 0 || next.ends > 0 && ends >= next.ends { continue }
+        next.id = text_at(c, "id")
+        next.ends = ends
+    }
+    if a.saved > 0 { a.next = .Some(next) }
+    [a]
+}
+
+/// More than an hour over the length of its window no limit can be away; only a
+/// 5-hour one is short.
+priv fn reset_limit(id: str, used: f64, at: i64) -> ResetLimit { ResetLimit { id: id.clone(), used, at, most: if id == "5h" { 21_600 } else { 691_200 } } }
+
+priv fn reset_id(theirs: str) -> str {
+    match theirs { "anthropic:5h" => "5h", "anthropic:7d" => "weekly", "anthropic:7d:fable" => "fable", "openai-codex:primary" => "5h", "openai-codex:secondary" => "weekly", _ => theirs.clone() }
+}
+
+priv fn reset_when(word: str) -> i64 { match (try std.time.parse_rfc3339(word)) { .Ok(t) => t.ns / 1_000_000_000, .Err(_) => 0 } }
+
+priv fn reset_grant(c: std.json.Value, maker: str) -> ResetGrant {
+    let g = ResetGrant { id: text_at(c, "id"), ends: reset_when(text_at(c, "expiresAt")), program: text_at(c, "program"), needs_limit: dig(c, ["requiresLimit"]).as_bool() ?? false }
+    let open = one_of(["", "available"], text_at(c, "status"))
+    if maker == "codex" { g.clears = ["5h", "weekly"]; g.usable = open; return g }
+    g.left = std.num.max(reset_number(c, "remainingCount"), 0.0).to_u64()
+    g.usable = open && dig(c, ["usable"]).as_bool() == .Some(true) && one_of(["cedar_ember", "juniper_tide"], g.program)
+    for x in parts_of(dig(c, ["clears"])) { g.clears.push(reset_id(x.as_str() ?? "")) }
+    for x in parts_of(dig(c, ["blocking"])) { g.blocking.push(reset_id(x.as_str() ?? "")) }
+    let used = dig(c, ["usedFractions"])
+    for n in names_in(used) { g.used.push((reset_id(n), reset_number(used, n))) }
+    g
+}
+
+/// The accounts that omp holds of one maker, from `omp usage reset --json` and
+/// the limits in `omp usage --json`. `model` leaves out the limits of others.
+pub fn resets_of_omp(maker: str, stores: std.json.Value, usage: std.json.Value, model: str, now: i64) -> Vec<ResetAccount> {
+    let provider = if maker == "codex" { "openai-codex" } else { "anthropic" }
+    let out: Vec<ResetAccount> = []
+    for s in parts_of(dig(stores, ["accounts"])) {
+        let id = dig(s, ["credentialId"]).as_i64() ?? continue
+        if text_at(s, "provider") != provider || !text_at(s, "error").is_empty() { continue }
+        let (email, org, account) = (text_at(s, "email"), text_at(s, "orgId"), text_at(s, "accountId"))
+        let a = ResetAccount { maker: maker.clone(), key: "$provider|$id", label: if email.is_empty() { "$provider/$id" } else { email.clone() }, target: "$provider/$id", saved: std.num.max(reset_number(s, "availableCount"), 0.0).to_u64() }
+        if reset_number(s, "redeemableCount") == 0.0 { continue }
+        for r in parts_of(dig(usage, ["reports"])) {
+            let m = dig(r, ["metadata"])
+            if text_at(r, "provider") != provider || text_at(m, "email") != email || text_at(m, "orgId") != org || text_at(m, "accountId") != account { continue }
+            // Older than omp's five minutes, it says nothing about now.
+            if now - (reset_number(r, "fetchedAt") / 1_000.0).to_i64() > 300 { continue }
+            a.plan = text_at(m, "planType")
+            for l in parts_of(dig(r, ["limits"])) {
+                let theirs = text_at(l, "id")
+                let of = if theirs.starts_with("anthropic:7d:") { theirs[13..theirs.len()].clone() } else { "" }
+                if maker == "codex" && !one_of(["openai-codex:primary", "openai-codex:secondary"], theirs) || !of.is_empty() && !model.is_empty() && !std.text.lower(model).contains(of) { continue }
+                let w = dig(l, ["window"])
+                let ours = reset_id(theirs)
+                if maker == "codex" { ours = match reset_number(w, "durationMs").to_i64() / 60_000 { 10_080 => "weekly", 300 => "5h", _ => ours.clone() } }
+                a.limits.push(reset_limit(ours, reset_number(dig(l, ["amount"]), "usedFraction"), (std.num.max(reset_number(w, "resetsAt"), 0.0) / 1_000.0).to_i64()))
+            }
+            break
+        }
+        // Claude says itself which comes next; of Codex's it is the first to expire.
+        let chosen = text_at(s, "nextCreditId")
+        for c in parts_of(dig(s, ["credits"])) {
+            let g = reset_grant(c, maker)
+            let first = if maker == "codex" { g.usable && g.ends > now && (a.next is .None || a.next is .Some(n) && g.ends < n.ends) } else { g.id == chosen && !chosen.is_empty() }
+            if first { a.next = .Some(g) } else { a.others.push(g) }
+        }
+        if maker == "codex" && a.next is .None && a.saved > 0 { a.next = .Some(ResetGrant { id: "", clears: ["5h", "weekly"] }) }
+        if !a.limits.is_empty() { out.push(a) }
+    }
+    out
+}
+
+/// A question to Codex's app server, which is started for it and ended after.
+priv fn codex_answers(method: str, params: str, mut v: View) -> std.json.Value needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed" }
+    let cmd = std.sys.command(program)
+    for a in ["app-server", "-c", "notify=[]", "--disable", "hooks"] { std.sys.arg(mut cmd, a) }
+    let child = start(cmd, .Pipe)?
+    let went = try codex_heard(mut child, method, params, mut v)
+    child.abort()
+    went?
+}
+
+priv fn codex_heard(mut child: std.sys.IoChild, method: str, params: str, mut v: View) -> std.json.Value needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let until = std.sys.Clock.wall().ns + 15_000_000_000
+    let got = std.bytes.Bytes.new()
+    tell_line(mut child, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agent\",\"version\":\"1\"},\"capabilities\":{\"experimentalApi\":true}}}")?
+    while true {
+        let line = next_by(mut child, mut got, mut v, 0, until)? ?? break
+        let e = std.json.Value.parse(std.text.trim(line)) ?? continue
+        if !text_at(e, "method").is_empty() { continue }
+        let id = dig(e, ["id"]).as_u64() ?? continue
+        if !dig(e, ["error"]).is_null() { fail Failed { why: "codex: ${clip(text_at(dig(e, ["error"]), "message"), 300)}" } }
+        if id == 2 { return dig(e, ["result"]) }
+        tell_line(mut child, "{\"method\":\"initialized\"}")?
+        tell_line(mut child, "{\"id\":2,\"method\":\"$method\"${if params.is_empty() { "" } else { ",\"params\":$params" }}}")?
+    }
+    fail Failed { why: "codex ended without an answer" }
+}
+
+priv fn omp_said(words: [str]) -> Ran needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(omp_program()?)
+    for w in words { std.sys.arg(mut cmd, w) }
+    try { hear_all(cmd, 60)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run omp: ${kind.message()}" } }
+}
+
+priv fn omp_json(words: [str]) -> std.json.Value needs { Machine } fails { Failed } {
+    let ran = omp_said(words)?
+    if ran.code != 0 { fail Failed { why: "omp: ${clip(one_line(ran.note, 300), 300)}" } }
+    std.json.Value.parse(ran.text) ?? fail Failed { why: "omp gave no JSON" }
+}
+
+/// Of the accounts omp holds, the one Claude Code is signed in to.
+priv fn claude_same(accounts: [ResetAccount], stores: std.json.Value) -> Vec<ResetAccount> needs { Machine } fails { Failed } {
+    let cmd = std.sys.command(claude_program() ?? return [])
+    for w in ["auth", "status", "--json"] { std.sys.arg(mut cmd, w) }
+    let ran = try { hear_all(cmd, 20)? } catch { std.sys.IoError { .. } => return [] }
+    let me = std.json.Value.parse(ran.text) ?? return []
+    let (email, org) = (text_at(me, "email"), text_at(me, "orgId"))
+    if email.is_empty() { return [] }
+    let out: Vec<ResetAccount> = []
+    for s in parts_of(dig(stores, ["accounts"])) {
+        if text_at(s, "email") != email || !org.is_empty() && text_at(s, "orgId") != org { continue }
+        for a in accounts { if a.target == "anthropic/${dig(s, ["credentialId"]).as_i64() ?? -1}" { out.push(a.clone()) } }
+    }
+    out
+}
+
+/// The accounts that this chat's engine may be using, of one maker.
+priv fn Talk.reset_accounts(t: Talk, maker: str, model: str, mut v: View) -> Vec<ResetAccount> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if t.kept.engine is .Codex { return resets_of_codex(codex_answers("account/rateLimits/read", "", mut v)?) }
+    let provider = if maker == "codex" { "openai-codex" } else { "anthropic" }
+    let stores = omp_json(["usage", "reset", "--json", "--provider", provider.clone()])?
+    if parts_of(dig(stores, ["accounts"])).is_empty() { return [] }
+    let usage = omp_json(["usage", "--json", "--provider", provider])?
+    let all = resets_of_omp(maker, stores, usage, model, std.sys.Clock.wall().ns / 1_000_000_000)
+    if t.kept.engine is .Claude { claude_same(all, stores)? } else { all }
+}
+
+// What was tried, for all chats together.
+
+priv fn resets_file() -> str needs { std.sys.Fs, std.sys.Env } {
+    let _ = try std.sys.Fs.make_dir_all(rooms_folder())
+    std.path.join(rooms_folder(), "resets.json")
+}
+
+priv fn reset_state() -> ResetState needs { std.sys.Fs, std.sys.Env } { std.json.decode<ResetState>(file_text(resets_file()) ?? "{}") ?? ResetState {} }
+
+priv fn ResetState.keep(s: ResetState) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    try { std.sys.Fs.write_atomic(resets_file(), std.json.encode(s))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write ${resets_file()}: ${kind.message()}" } }
+}
+
+/// Only one chat at a time changes what is kept, or spends.
+priv fn reset_lock() -> std.os.Fd needs { Machine } fails { Failed } {
+    try { std.sys.Fs.open("${resets_file()}.lock", .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot open the lock of the saved resets: ${kind.message()}" } }
+}
+priv fn reset_wait(lock: std.os.Fd) needs { Machine } fails { Failed } {
+    try { std.sys.Fs.lock(lock, .Exclusive)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot wait for the saved resets: ${kind.message()}" } }
+}
+
+priv fn ResetState.note(mut s: ResetState, step: ResetStep, again: i64) needs { Machine } fails { Failed } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let kept: Vec<ResetTried> = [x.clone() for x in s.tried if x.key != step.key && now - x.at < 1_209_600]
+    kept.push(ResetTried { key: step.key.clone(), account: step.account.key.clone(), at: now, again })
+    s.tried = kept
+    s.keep()?
+}
+
+/// The same try has the same name, so that Codex never takes two for one.
+priv fn reset_once(key: str) -> str {
+    let h = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(key)))
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-8${h[17..20]}-${h[20..32]}"
+}
+
+/// Spends one. Gives back whether the limit is free again, and what to say.
+priv fn ResetStep.spend(x: ResetStep, mut s: ResetState, mut v: View) -> (bool, str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    // Kept before it is done: a try that was cut off is not made twice.
+    s.note(x, 0)?
+    let left = "${x.account.saved - 1} left"
+    if !x.account.target.is_empty() {
+        let ran = omp_said(["usage", "reset", if x.grant.id.is_empty() { x.account.target.clone() } else { "${x.account.target}:${x.grant.id}" }])?
+        if ran.code == 0 { return (true, "spent a saved ${reset_maker(x.account.maker)} reset of ${x.account.label}, $left") }
+        return (false, "no saved reset was spent: ${clip(one_line(if ran.note.is_empty() { ran.text } else { ran.note }, 300), 300)}")
+    }
+    let credit = if x.grant.id.is_empty() { "" } else { ",\"creditId\":${std.json.encode(x.grant.id)}" }
+    let said = codex_answers("account/rateLimitResetCredit/consume", "{\"idempotencyKey\":\"${reset_once(x.key)}\"$credit}", mut v)?
+    match text_at(said, "outcome") {
+        "reset" | "alreadyRedeemed" => (true, "spent a saved Codex reset, $left"),
+        "nothingToReset" => { s.note(x, std.sys.Clock.wall().ns / 1_000_000_000 + RESET_REST)?; (false, "no saved reset was spent: Codex says there is nothing to reset") },
+        "noCredit" => (false, "no saved reset was spent: Codex says there is none left"),
+        o => (false, "Codex did not say what became of the saved reset: ${clip(plain(o), 60)}"),
+    }
+}
+
+/// Asks, unless it is agreed already. What the person says for good is kept.
+priv fn ResetStep.agreed_to(x: ResetStep) -> bool needs { Machine, std.sys.Stdio } fails { Failed } {
+    if x.agreed { return true }
+    let maker = reset_maker(x.account.maker)
+    let what = if x.blocked.is_empty() {
+        "A saved $maker reset of ${x.account.label} expires unused in ${reset_span(x.wait)}. Spend it now?"
+    } else {
+        "$maker's ${std.text.join([reset_name(b) for b in x.blocked], " and ")} is used up for another ${reset_span(x.wait)} (${x.account.label}). Spend one of ${x.account.saved} saved reset${if x.account.saved == 1 { "" } else { "s" }} and go on?"
+    }
+    let (always, never) = ("Yes, and always without asking", "Never, do not ask again")
+    let said = Person.ask(Ask { kind: "ask", text: what, choices: ["Yes, this once", always.clone(), "Not now", never.clone()] }) ?? return false
+    if said == always || said == never {
+        let keys: Vec<str> = match x.window { "5h" => ["autoRedeem5h"], "weekly" => ["autoRedeemWeekly"], "fable" => ["autoRedeemFable"], _ => ["autoRedeem5h", "autoRedeemWeekly"] }
+        for k in keys {
+            try { let _ = configure("${reset_part(x.account.maker)}.$k", if said == always { "yes" } else { "no" }, false)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot keep the answer: ${kind.message()}" }, _ => ? }
+        }
+    }
+    said == always || said == "Yes, this once"
+}
+
+/// Asks and spends. What was true before the question is looked at again.
+priv fn Talk.reset_spend(t: Talk, step: ResetStep, model: str, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let agreed = step.agreed_to()?
+    let lock = reset_lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    reset_wait(lock)?
+    let s = reset_state()
+    if !agreed { s.note(step, 0)?; return false }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let yes = ResetRules { five: "yes", weekly: "yes", fable: "yes", ..reset_rules(step.account.maker, own_part(reset_part(step.account.maker))?) }
+    let fresh = t.reset_accounts(step.account.maker, model, mut v)?
+    let same: Vec<ResetAccount> = [a.clone() for a in fresh if a.key == step.account.key]
+    let again: Vec<ResetStep> = if step.blocked.is_empty() { resets_expiring(same, yes, s, now) } else { let told: Vec<str> = []; match reset_for_block(same, yes, s, now, mut told) { .Some(x) => [x], .None => [] } }
+    for x in again {
+        if x.key != step.key { continue }
+        let (free, said) = x.spend(mut s, mut v)?
+        v.say("$DIM${plain(said)}$OFF\n")?
+        return free
+    }
+    v.say("${DIM}the saved reset is not needed any more; none was spent$OFF\n")?
+    false
+}
+
+/// Which makers' limits this chat can run into, with the model to look at.
+priv fn Talk.reset_makers(t: Talk) -> Vec<(str, str)> {
+    let model = t.mind.model.clone()
+    match t.kept.engine {
+        .Codex => [("codex", model)],
+        .Claude => [("claude", model)],
+        .Omp => if model.starts_with("openai-codex/") { [("codex", model)] } else if model.starts_with("anthropic/") { [("claude", model)] } else { [] },
+        _ => [],
+    }
+}
+
+/// Whether a saved reset was spent after `why` ended a turn, so that it can be
+/// asked once more. It never fails: without it, the turn ends as it did.
+pub fn Talk.reset_unblocks(t: Talk, why: str, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } {
+    let low = std.text.lower(why)
+    if !usage_limit(why) && !(low.contains("hit your") && low.contains("limit")) { return false }
+    for (maker, model) in t.reset_makers() {
+        let r = reset_rules(maker, own_part(reset_part(maker)) ?? std.json.Value.Null)
+        // It is not known which resets help the separate limit of Spark.
+        if !r.any("yes") && !r.any("unset") || !r.any("yes") && !Person.there() || model.contains("-spark") { continue }
+        let went: Result<bool, Failed> = try {
+            let told: Vec<str> = []
+            let accounts = t.reset_accounts(maker, model, mut v)?
+            if accounts.is_empty() && t.kept.engine is .Claude && r.any("yes") { told.push("claudeResets needs omp signed in to the same Claude account") }
+            let step = reset_for_block(accounts, r, reset_state(), std.sys.Clock.wall().ns / 1_000_000_000, mut told)
+            for x in told { v.say("$DIM${plain(x)}$OFF\n")? }
+            match step { .Some(x) => t.reset_spend(x, model, mut v)?, .None => false }
+        }
+        match went {
+            .Ok(free) => if free { return true },
+            .Err(e) => if r.any("yes") { let _ = try v.say("$DIM${plain("the saved resets: ${e.why}")}$OFF\n") },
+        }
+    }
+    false
+}
+
+/// At the end of a turn with the person there, now and then: a reset that would
+/// expire unused, and what `tui.codexResetFireworks` celebrates.
+pub fn Talk.reset_sweep(t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } {
+    if !v.screen || t.broke { return }
+    let makers = t.reset_makers()
+    if makers.is_empty() { return }
+    let party = t.set.yes("tui", "codexResetFireworks")
+    let (often, ever) = (party, party)
+    for (maker, _) in makers {
+        let r = reset_rules(maker, own_part(reset_part(maker)) ?? std.json.Value.Null)
+        if r.any("yes") { often = true }
+        if r.any("yes") || r.any("unset") { ever = true }
+    }
+    if !ever { return }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let s = reset_state()
+    if now - s.swept < (if often { RESET_LOOK } else { RESET_LOOK_UNSET }) { return }
+    // With nothing set, the first look is a while after the first chat.
+    let new = s.swept == 0 && !often
+    let _ = try {
+        let lock = reset_lock()?
+        defer std.sys.Fs.close_quiet(move lock)
+        reset_wait(lock)?
+        let s = reset_state()
+        s.swept = now
+        s.keep()?
+    }
+    if new { return }
+    for (maker, model) in makers {
+        let r = reset_rules(maker, own_part(reset_part(maker)) ?? std.json.Value.Null)
+        let went: Result<bool, Failed> = try {
+            let accounts = t.reset_accounts(maker, "", mut v)?
+            if party && maker == "codex" { for a in accounts { reset_party(a, now, mut v)? } }
+            for x in resets_expiring(accounts, r, s, now) { let _ = t.reset_spend(x, "", mut v)? }
+            true
+        }
+        if went is .Err(e) && r.any("yes") { let _ = try v.say("$DIM${plain("the saved resets: ${e.why}")}$OFF\n") }
+    }
+}
+
+// The celebration.
+
+/// What there is to celebrate between two looks at one account, in two lines:
+/// more saved resets, or a weekly limit that began anew before its time.
+pub fn reset_news(was: ResetSeen, a: ResetSeen, now: i64) -> Option<(str, str)> {
+    if was.saved >= 0 && a.saved < 0 && was.saved > 0 { return .None }
+    if was.saved >= 0 && a.saved > was.saved {
+        let n = a.saved - was.saved
+        return .Some(("Saved reset", "${if n == 1 { "New reset banked" } else { "$n resets banked" }} · ${a.saved} available"))
+    }
+    // Fewer: one was spent, and the limit is free because of that.
+    if was.saved >= 0 && a.saved >= 0 && a.saved < was.saved || was.plan != a.plan || was.used < 0.0 || a.used < 0.0 { return .None }
+    let (before, after) = ((was.used * 100.0 + 0.5).to_i64(), (a.used * 100.0 + 0.5).to_i64())
+    if after >= before || was.next == 0 || a.next <= was.next || now >= was.next { return .None }
+    .Some(("OpenAI reset", "Weekly usage cleared early"))
+}
+
+priv fn reset_party(a: ResetAccount, now: i64, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let week = a.limit("weekly") ?? ResetLimit { id: "", used: -1.0, at: 0, most: 0 }
+    let seen = ResetSeen { account: a.key.clone(), plan: a.plan.clone(), saved: a.saved.to_i64(), used: week.used, next: week.at }
+    let lock = reset_lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    reset_wait(lock)?
+    let s = reset_state()
+    let was: Option<ResetSeen> = .None
+    for x in s.seen { if x.account == a.key { was = .Some(x.clone()) } }
+    s.seen = [x.clone() for x in s.seen if x.account != a.key]
+    s.seen.push(seen.clone())
+    s.keep()?
+    let (head, under) = reset_news(was ?? return, seen, now) ?? return
+    v.say("$RED    .  *  .$OFF      $BLUE.  *  .$OFF\n$GREEN  *  \\ | /  *$OFF  $RED*  \\ | /  *$OFF\n$BLUE  -- ( * ) --$OFF  $GREEN-- ( * ) --$OFF   $head\n$GREEN  *  / | \\  *$OFF  $RED*  / | \\  *$OFF   $DIM$under$OFF\n$RED    '  *  '$OFF      $BLUE'  *  '$OFF\n")?
+}

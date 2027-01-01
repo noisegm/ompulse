@@ -113,15 +113,38 @@ pub fn telling(text: str) -> Vec<str> {
     out
 }
 
+/// The servers of the memory itself, which omp sets with an address and a key:
+/// `mnemopi-embedding/MODEL` is the one at `mnemopi.embeddingApiUrl` and
+/// `mnemopi-llm/MODEL` the one at `mnemopi.llmBaseUrl`. No list shows them.
+pub fn bank_place(word: str, set: std.json.Value) -> Option<Provider> needs { std.sys.Env } fails { Failed } {
+    for (name, url, key) in [("mnemopi-embedding", "embeddingApiUrl", "embeddingApiKey"), ("mnemopi-llm", "llmBaseUrl", "llmApiKey")] {
+        if !word.starts_with("$name/") { continue }
+        let at = std.text.trim_matches(std.text.trim(text_at(set, url)), "/").clone()
+        if at.is_empty() { fail Failed { why: "mnemopi.$url is not set" } }
+        if word.len() == name.len() + 1 { fail Failed { why: "mnemopi.$url needs a model too: set ${if url == "llmBaseUrl" { "memory.worker" } else { "mnemopi.embeddingModel" }}" } }
+        // The key itself, or the name of the variable that has it.
+        let said = std.text.trim(text_at(set, key)).clone()
+        let given = if said.is_empty() { "" } else { std.sys.Env.var(said) ?? said.clone() }
+        return .Some(Provider { name: name.clone(), url: at, given })
+    }
+    .None
+}
+
 /// Where and with which model texts become numbers: `bank.embed`, such as
 /// `ollama/nomic-embed-text`; empty for searching by words only.
-/// `bank.embed_variant` stands for omp's two models at a local Ollama, and
-/// omp's `mnemopi.noEmbeddings` turns them all off.
+/// `bank.embed_variant` stands for omp's two models at a local Ollama, omp's
+/// `mnemopi.embeddingModel` for another one there or at `embeddingApiUrl`, and
+/// `mnemopi.noEmbeddings` turns them all off.
 priv fn embed_word(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let set = settings(root, "") ?? return ""
     if set.yes("mnemopi", "noEmbeddings") { return "" }
-    let variant = match set.word("", "bank", "embed_variant", "") { "en" => "ollama/BAAI/bge-base-en-v1.5", "multilingual" => "ollama/intfloat/multilingual-e5-large", _ => "" }
-    set.word("", "bank", "embed", variant)
+    let ours = set.word("", "bank", "embed", "")
+    if !ours.is_empty() { return ours }
+    let model = set.word("", "mnemopi", "embeddingModel", "")
+    let variant = match set.word("", "bank", "embed_variant", "") { "en" => "BAAI/bge-base-en-v1.5", "multilingual" => "intfloat/multilingual-e5-large", _ => "" }
+    if model.is_empty() { model = variant }
+    if !set.word("", "mnemopi", "embeddingApiUrl", "").is_empty() { return "mnemopi-embedding/$model" }
+    if model.is_empty() { "" } else { "ollama/$model" }
 }
 
 /// The meaning of texts as numbers, each made small: 8 bits for each part.

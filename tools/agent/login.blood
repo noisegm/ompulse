@@ -3,7 +3,7 @@ namespace agent
 // Signing in with a plan or an account instead of a key. The vendor's own
 // program does it and keeps what it gets; none of it passes through here.
 
-priv fn omp_program() -> str needs { Machine } fails { Failed } {
+pub fn omp_program() -> str needs { Machine } fails { Failed } {
     if std.sys.Env.var_non_empty("OMP_BIN") is .Some(named) { return named }
     if std.sys.which("omp", .AllowScripts) is .Some(found) { return found }
     // A GUI launch can omit the user's local bin directory from PATH.

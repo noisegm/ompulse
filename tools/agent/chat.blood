@@ -655,6 +655,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if (try knowledge_receipt(mut t, knowledge, before, v.knowledge_sample)) is .Err(e) { v.say("Feedback unavailable: ${plain(e.why)}\n")? }
             } else { t.turn(text, mut v)? }
             t.follow(mut v)?
+            t.reset_sweep(mut v)
             if v.dock_seq > 0 {
                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
                     v.events.push(OmpEventBlock { kind: "error", state: "error", text: if Halt.asked() { "Stopped" } else { "Model request failed" } })
@@ -1061,7 +1062,8 @@ pub fn Talk.money_left(t: Talk) -> f64 needs { Machine } fails { Failed } {
 }
 
 /// A turn with an engine that runs its own loop. Gives back what it cost.
-pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+/// One that a limit ended is asked once more when a saved reset was spent.
+pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View, again: bool = false) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let left = t.money_left()?
     let turn = match t.kept.engine {
         .Claude => t.mind.claude_live(t.shop, prompt, t.kept.talk, t.kept.branch, left, mut v)?,
@@ -1072,6 +1074,7 @@ pub fn Talk.elsewhere(mut t: Talk, prompt: str, mut v: View) -> str needs { Mach
     }
     t.spent += turn.cost
     if !turn.talk.is_empty() && turn.talk != t.kept.talk { t.kept.talk = turn.talk.clone(); t.kept.branch = false; t.settle()? }
+    if !turn.trouble.is_empty() && !again && t.reset_unblocks(turn.trouble, mut v) { return t.elsewhere(prompt, mut v, true)? }
     if !turn.trouble.is_empty() { fail Failed { why: turn.trouble } }
     if turn.metered { return turn.omp_usage_note() }
     if turn.cost > 0.0 && turn.cost < 0.001 { "under $$0.001" } else if turn.cost > 0.0 { "$$${std.text.fmt_f64_fixed(turn.cost, 3)}" } else { "" }

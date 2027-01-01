@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -66,6 +66,11 @@ test("render-system takes the model and print mode", async (t) => {
 
 test("providers are asked at the addresses their makers give", async (t) => {
   const l = await lab(t, []);
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(
+    join(l.env.AGENT_CONFIG, "config.json"),
+    JSON.stringify({ auth: { unpausedProviders: ["yolo-auto"] } }),
+  );
   const hosts = [];
   const proxy = createServer().on("connect", (req, socket) => {
     hosts.push(req.url);

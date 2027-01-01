@@ -94,6 +94,11 @@ test("telemetry sends a span, metrics and a log without the words, only where OT
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const l = await lab(t, [{ say: "a private answer" }, { say: "a private answer" }]);
+  // Only the local collector below may receive this fixture's telemetry.
+  for (const key of Object.keys(l.env)) {
+    if (key.startsWith("OTEL_")) delete l.env[key];
+  }
+  l.env.NO_PROXY = l.env.no_proxy = "127.0.0.1";
   const ask = () =>
     run(l.env, [
       "ask",
