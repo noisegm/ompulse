@@ -559,10 +559,10 @@ pub fn Shop.on_tab(s: Shop, mut c: Cdp, a: Act) -> str needs { Machine } fails {
             if a.action == "back" && now == 0 || a.action == "forward" && now + 1 >= entries.len() { fail Failed { why: "there is no page to go ${a.action} to" } }
             let entry = entries.at(if a.action == "back" { now - 1 } else { now + 1 }) ?? std.json.Value.Null
             let _ = c.ask("Page.navigateToHistoryEntry", "{\"entryId\":${dig(entry, ["id"]).encode()}}")?
-            settled(mut c)?
+            arrived(mut c)?
             whereabouts(mut c)?
         },
-        "reload" => { let _ = c.ask("Page.reload")?; settled(mut c)?; whereabouts(mut c)? },
+        "reload" => { let _ = c.ask("Page.reload")?; arrived(mut c)?; whereabouts(mut c)? },
         "observe" => s.shown(tree_of_page(mut c, a.full, a.selector, a.viewport_only, a.compact)?, 30_000)?,
         "click" | "check" | "uncheck" => {
             let el = element(mut c, a.selector, a.id, seconds)?
@@ -707,6 +707,13 @@ priv fn loaded(mut c: Cdp, wait_until: str, seconds: u64) needs { Machine } fail
 /// After a click or a key: gives a page that was asked for time to come.
 priv fn settled(mut c: Cdp) needs { Machine } fails { Failed } {
     c.listen(250)?
+    let _ = try loaded(mut c, "load", 10)
+}
+
+/// After back, forward or reload, which always ask for a page: waits for it to
+/// take this one's place, no longer than `settled` would, and then to load.
+priv fn arrived(mut c: Cdp) needs { Machine } fails { Failed } {
+    c.listen_for("Page.frameNavigated", 250)?
     let _ = try loaded(mut c, "load", 10)
 }
 
