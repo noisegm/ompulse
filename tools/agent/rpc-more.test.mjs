@@ -32,6 +32,32 @@ test("get_context_breakdown counts the prompt and tools before the first request
   assert.equal(await c.close(), 0, c.errors());
 });
 
+test("context counts the actual wire schema fragments with the local vocabulary", async (t) => {
+  const l = await lab(t, [{ say: "done" }]);
+  const c = rpc(t, l);
+  await ready(c);
+  const estimate = await c.data("get_context_breakdown");
+  // A byte-only vocabulary makes each UTF-8 byte one token, without any merges.
+  const dir = join(l.env.AGENT_CONFIG, "vocab");
+  mkdirSync(dir, { recursive: true });
+  const bytes = Array.from({ length: 256 }, (_, i) => Buffer.from([i]).toString("base64") + " " + i);
+  writeFileSync(join(dir, "o200k_base.tiktoken"), bytes.join("\n") + "\n");
+  const exact = await c.data("get_context_breakdown");
+  assert.equal(l.asked.length, 0);
+  const run = await c.call("prompt", { message: "hello" });
+  await c.wait((f) => f.type === "prompt_result" && f.id === run.id);
+  const fragments = l.asked[0].body.tools.flatMap(({ function: f }) => [
+    f.name, f.description, JSON.stringify(f.parameters),
+  ]);
+  function toolTokens(b) {
+    return b.categories.filter((x) => x.id.endsWith("-tools")).reduce((n, x) => n + x.tokens, 0);
+  }
+  assert.ok(fragments.length > 0);
+  assert.equal(toolTokens(estimate), fragments.reduce((n, s) => n + Math.ceil(Buffer.byteLength(s) / 4), 0));
+  assert.equal(toolTokens(exact), fragments.reduce((n, s) => n + Buffer.byteLength(s), 0));
+  assert.equal(await c.close(), 0, c.errors());
+});
+
 test("get_context_breakdown shares the used tokens out by part", async (t) => {
   const l = await lab(t, [{ calls: [["bash", { command: "echo hello" }]] }, { say: "done" }]);
   const c = rpc(t, l);

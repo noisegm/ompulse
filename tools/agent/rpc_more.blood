@@ -39,22 +39,28 @@ fn shares_of(weights: [u64], total: u64) -> Vec<u64> {
 }
 
 /// Before the first request, estimate the prompt and schemas already in context.
-/// Once the provider reports usage, distribute that total by category length.
+/// Once the provider reports usage, distribute that total by estimated token share.
 pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the talk itself, and does not say" } }
     let sizes: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let k = knows_of(t.kept.root)
-    let guides = k.guides().len()
+    let counter = context_counter(t.mind.model)
+    let guides = counter.tokens(k.guides())
     let skills: u64 = 0
-    for s in t.skills { skills += s.name.len() + s.about.len() + s.path.len() }
+    for s in t.skills { skills += counter.tokens(s.name) + counter.tokens(s.about) + counter.tokens(s.path) }
     let far = t.shop.outside()?
     let offered = t.shop.tool_offered(far)
     far.close()
-    for x in offered.0 { sizes[if offered.1.contains(text_at(x, "name")) { 4u64 } else { 3u64 }] += x.encode().len() }
+    // Count the same functions the model sees, after shell mounting.
+    for x in t.shop.tool_commands_offered(offered.0, offered.1) {
+        let name = text_at(x, "name")
+        let index = if offered.1.contains(name) { 4u64 } else { 3u64 }
+        sizes[index] += counter.tokens(name) + counter.tokens(text_at(x, "description")) + counter.tokens(dig(x, ["inputSchema"]).encode())
+    }
     for text in t.messages {
         let m = std.json.Value.parse(text) ?? continue
         let content = dig(m, ["content"])
-        let long: u64 = if content is .Null { 0 } else { content.encode().len() }
+        let long: u64 = if content is .Null { 0 } else { counter.tokens(content.as_str() ?? content.encode()) }
         match text_at(m, "role") {
             "system" => {
                 let files = std.num.min(guides, long)
@@ -66,20 +72,17 @@ pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
             "user" => sizes[5] += long,
             "assistant" => {
                 sizes[6] += long
-                for key in ["reasoning_content", "reasoning"] { sizes[7] += text_at(m, key).len() }
+                for key in ["reasoning_content", "reasoning"] { sizes[7] += counter.tokens(text_at(m, key)) }
                 let calls = dig(m, ["tool_calls"])
-                if !(calls is .Null) { sizes[8] += calls.encode().len() }
+                if !(calls is .Null) { sizes[8] += counter.tokens(calls.encode()) }
             },
             _ => sizes[9] += long,
         }
     }
     let used = t.mind.used()
     if used == 0 && t.messages.len() == 1 {
-        // Use the same four-byte estimate as frame compaction. This is a
-        // display estimate only and must never increment paid usage.
-        let bytes = 0u64
-        for size in sizes { bytes += size }
-        used = (bytes + 3) / 4
+        // Startup estimates never affect billed usage or trigger compaction.
+        for size in sizes { used += size }
     }
     let tokens = shares_of(sizes, used)
     let rows: Vec<str> = []

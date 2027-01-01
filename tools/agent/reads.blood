@@ -26,6 +26,7 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
     let kind = ending(file)
     if one_of(PICTURES, kind) { return s.picture(file)? }
     let medium = media_kind(file)
+    if !medium.is_empty() && (part == "transcript" || part.ends_with(":transcript")) { return s.media_transcript(file, part)? }
     if !medium.is_empty() { return s.media_preview(file, part, medium)? }
     if kind == "pdf" { return s.paper(file)? }
     if one_of(PAPERS, kind) && kind != "html" && kind != "htm" { return s.document(file, kind)? }
@@ -313,6 +314,52 @@ priv fn Shop.media_seconds_on_disk(s: Shop, file: str) -> f64 needs { Machine } 
         "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-i", file.clone()], 10)
     if probe is .Ok(ran) && ran.code == 0 { return std.num.parse_f64(std.text.trim(ran.text)) ?? 0.0 }
     0.0
+}
+
+/// A media read must not start the unconfined dictation pipeline or send a
+/// recording to a server. Use the person's local command inside this shop.
+priv fn Shop.media_transcript(s: Shop, file: str, part: str) -> str needs { Machine } fails { Failed } {
+    let target = std.path.join(s.scratch, ".transcript-${std.sys.Clock.wall().ns}.wav")
+    let args: Vec<str> = ["ffmpeg", "-nostdin", "-n", "-hide_banner", "-nostats", "-protocol_whitelist", "file", "-format_whitelist", MEDIA_FORMATS]
+    let seconds: f64 = 1201.0
+    let offset = "0"
+    let label = file.clone()
+    if part != "transcript" {
+        let .Some(range) = media_range(part[0..part.len() - 11]) else { fail Failed { why: "use an ascending clip like :1:30-2:30:transcript or :transcript for the whole recording" } }
+        if range.1 < seconds { seconds = range.1 }
+        offset = std.text.fmt_f64_fixed(range.0, 6)
+        args.push("-ss")
+        args.push(offset.clone())
+        label.push(" from ${std.json.encode(range.0)}s to ${std.json.encode(range.0 + range.1)}s")
+    }
+    // Decode at most one second beyond OMP's 20 minute limit, even for a
+    // recording with missing or incorrect duration metadata.
+    for a in ["-t", std.text.fmt_f64_fixed(seconds, 6), "-i", file.clone(), "-map", "0:a:0", "-af", "aresample=16000,aformat=channel_layouts=mono,volumedetect", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", target.clone()] { args.push(a.clone()) }
+    defer { let _ = try std.sys.Fs.remove(target) }
+    let decoded = s.run(args, 120)?
+    if decoded.code != 0 { fail Failed { why: "cannot decode the audio of $file${what_failed(decoded)}" } }
+    let samples: u64 = 0
+    let peak: Option<f64> = .None
+    for line in std.text.lines(decoded.text) {
+        if !line.starts_with("[Parsed_volumedetect") { continue }
+        let count = std.text.split(line, "n_samples: ")
+        if count.len() == 2 { samples = std.num.parse_u64(std.text.trim(count[1])) ?? 0 }
+        let fields = std.text.split(line, "max_volume: ")
+        if fields.len() == 2 { peak = try std.num.parse_f64(std.text.split(fields[1], " ")[0]) }
+    }
+    if samples == 0 { fail Failed { why: "no audio to transcribe in $label" } }
+    if samples > 1200 * 16000 { fail Failed { why: "audio exceeds 20 minutes, read a shorter clip with :0-1200:transcript" } }
+    let level = peak ?? fail Failed { why: "cannot measure the audio of $label" }
+    if level < -60.0 { return "The audio of $label is silent, so there is nothing to transcribe." }
+    let set = settings(s.root, "")?
+    let command = set.word("", "voice", "transcribe", "")
+    if command.is_empty() { fail Failed { why: "set voice.transcribe to a local command that reads $$FILE and prints the transcript" } }
+    let language = set.word("", "voice", "language", "auto")
+    let result = s.run(["/usr/bin/env", "FILE=$target", "LANGUAGE=$language", "OFFSET=$offset", "/bin/bash", "-c", command], 120)?
+    if result.code != 0 { fail Failed { why: "cannot transcribe $label${what_failed(result)}" } }
+    let speech = std.text.trim(plain(result.text))
+    if speech.is_empty() { fail Failed { why: "no transcript returned for $label" } }
+    "Transcript of $label\n\n$speech"
 }
 
 /// Preview inside the same confinement as other read tools.
