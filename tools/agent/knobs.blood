@@ -31,7 +31,9 @@ pub fn Settings.project_list(s: Settings, group: str, key: str) -> Vec<std.json.
 }
 
 pub fn knob(root: str, group: str, key: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
-    let set = settings(root, "") ?? return .None
+    // Roles for one folder are kept in a group of their own.
+    let (other, _) = start_omp_name(group, key)
+    let set = settings_of(root, "", [group.clone(), other, "folderRoles"]) ?? return .None
     set.part(group, key)
 }
 

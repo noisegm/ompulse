@@ -20,6 +20,12 @@ priv fn Signed.available(s: Signed, now: i64) -> bool {
     !s.refresh_token.is_empty() || !s.access_token.is_empty() && (s.expires_at == 0 || s.expires_at > now)
 }
 
+/// Whether the token is handed out as it is: nothing renews it, or it lasts
+/// longer than asked. The largest number asks for a new one whatever is left.
+priv fn Signed.serves(s: Signed, now: i64, within: i64) -> bool {
+    s.refresh_token.is_empty() || within != std.i64.MAX && (s.expires_at == 0 || s.expires_at > now + within)
+}
+
 priv fn signed_in(account: str) -> bool needs { Machine } {
     let s = std.json.decode<Signed>(secret_get(VAULT, account)) ?? return false
     s.available(std.sys.Clock.wall().ns / 1_000_000_000)
@@ -39,8 +45,12 @@ pub fn token_fresh(url: str) -> str needs { Machine } fails { Failed } {
 
 /// The same for one kept here, renewed if it runs out within so many seconds.
 /// Two at once would each spend the word that renews it.
+/// One that needs no renewing is handed out without waiting for the lock.
 priv fn renewed(url: str, within: i64) -> str needs { Machine } fails { Failed } {
-    if secret_get(VAULT, url).is_empty() { return "" }
+    let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? return ""
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if !s.available(now) { return "" }
+    if s.serves(now, within) { return s.access_token.clone() }
     let lock = hold_lock("signin-${id_of("oauth", url, "")}", 60)?
     let went = try renewed_alone(url, within)
     let _ = try std.sys.Fs.remove_tree(lock)
@@ -51,8 +61,7 @@ priv fn renewed_alone(url: str, within: i64) -> str needs { Machine } fails { Fa
     let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? return ""
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     if !s.available(now) { return "" }
-    let last = within == std.i64.MAX
-    if s.refresh_token.is_empty() || !last && (s.expires_at == 0 || s.expires_at > now + within) { return s.access_token.clone() }
+    if s.serves(now, within) { return s.access_token.clone() }
     let more = if s.client_secret.is_empty() { "" } else { "&client_secret=${web_quoted(s.client_secret)}" }
     let new = tokens(s.token_endpoint, "grant_type=refresh_token&refresh_token=${web_quoted(s.refresh_token)}&client_id=${web_quoted(s.client_id)}$more${resource_field(s.resource)}")?
     // Not every server gives a new one with it.

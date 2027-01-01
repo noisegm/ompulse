@@ -32,10 +32,10 @@ pub struct Peer {
 }
 
 pub fn dig(v: std.json.Value, keys: [str]) -> std.json.Value {
-    if keys.is_empty() { return v.clone() }
-    let at = v.get(keys[0]) ?? return std.json.Value.Null
-    for k in 1..keys.len() { at = at.get(keys[k]) ?? return std.json.Value.Null }
-    at
+    // Only what is found is copied, not what it is in.
+    let at: view std.json.Value = v
+    for k in 0..keys.len() { at = at.get_view(keys[k]) ?? return std.json.Value.Null }
+    at.to_owned()
 }
 
 /// The parts of a list; none for anything else.

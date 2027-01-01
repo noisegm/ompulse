@@ -1,0 +1,44 @@
+namespace agent
+
+priv const ASKED: [str; 3] = ["chat", "retry", "providers"]
+
+priv fn full_or_null(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+test "one group of a settings file reads as it does in the whole file" {
+    for text in [
+        "{}",
+        " {\"chat\": {\"model\": \"m\"}} \n",
+        "{\"models\":{\"a\":{\"model\":\"x}{,\\\"\"}},\"chat\":{\"model\":\"雪🙂\"},\"retry\":[1,{\"b\":null}]}",
+        "{\"chat\":{\"model\":\"first\"},\"chat\":{\"model\":\"last\"}}",
+        "{\"\\u0063hat\":{\"model\":\"escaped\"}}",
+        "{\"chat\":null,\"providers\":{\"streamIdleTimeoutSeconds\":3}}",
+    ] {
+        let groups: Vec<str> = [g.clone() for g in ASKED]
+        let some = full_or_null(only_groups(text, groups) ?? "not an object")
+        for g in ASKED { assert dig(some, [g.clone()]) == dig(full_or_null(text), [g.clone()]) }
+        assert dig(some, ["models"]) is .Null
+    }
+}
+
+test "a settings file that is not one object is left for the full parser to refuse" {
+    for text in ["", "[1]", "{\"chat\":1} x", "{\"chat\":1}{}", "{\"chat\":1", "{\"chat\":1,}", "{\"models\":{\"a\" 1},\"chat\":1}", "{\"models\":tru,\"chat\":1}", "{\"models\":\"\\q\",\"chat\":1}"] {
+        let groups: Vec<str> = ["chat"]
+        assert only_groups(text, groups) is .None
+    }
+}
+
+test "a value deep in JSON is found, and nothing else is copied" {
+    let text: str = "{\"chat\":{\"model\":\"m\"},\"models\":{"
+    for i in 0..400 { text.push("${if i == 0 { "" } else { "," }}\"a$i\":{\"model\":\"vendor/a-name-that-is-not-kept-inline-$i\"}") }
+    text.push("}}")
+    let v = full_or_null(text)
+    let before = std.perf.heap_allocs()
+    let found = dig(v, ["models", "a7", "model"])
+    let took = std.perf.heap_allocs() - before
+    assert found.as_str() == .Some("vendor/a-name-that-is-not-kept-inline-7")
+    assert took <= 2
+    assert dig(v, ["models", "none", "model"]) is .Null
+    assert dig(v, ["chat", "model", "deeper"]) is .Null
+    let all: Vec<str> = []
+    assert dig(v, all) == v
+}
