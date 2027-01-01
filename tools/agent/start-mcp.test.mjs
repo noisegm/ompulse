@@ -32,6 +32,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
+/** A busy computer, or a Mac checking a script just written, takes more than the
+ *  usual 250 ms to start a server. Only the test of that window means to miss it. */
+const PATIENT = { startupTimeoutMs: 20_000 };
+
 /** A chat's lab with these MCP servers on disk, by name, and these settings. */
 async function shop(t, steps, mcp = {}, servers = { my: {} }) {
   const l = await lab(t, steps);
@@ -57,7 +61,7 @@ async function shop(t, steps, mcp = {}, servers = { my: {} }) {
     join(l.env.AGENT_CONFIG, "mcp.json"),
     JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(entry)) }),
   );
-  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ mcp }));
+  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ mcp: { ...PATIENT, ...mcp } }));
   const seen = () => readFileSync(notes, "utf8").trim().split("\n");
   const count = (what) => seen().filter((x) => x.startsWith(what)).length;
   const open = () => {
@@ -315,7 +319,7 @@ test("with tools.commands, a namespace is the bash command mcp-NAME", async (t) 
   writeFileSync(join(l.root, "server.mjs"), MANY);
   writeFileSync(
     join(l.env.AGENT_CONFIG, "config.json"),
-    JSON.stringify({ mcp: { namespaceThreshold: 1 }, tools: { commands: true } }),
+    JSON.stringify({ mcp: { ...PATIENT, namespaceThreshold: 1 }, tools: { commands: true } }),
   );
   await l.pipe("go\n");
   assert.ok(!l.tools(0).includes("my__tools"), l.tools(0).join());

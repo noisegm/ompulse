@@ -2,12 +2,33 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { lab } from "./chat-bench.mjs";
 
 const usual = "echo one\nfalse";
+
+// Only bash 5 or later tells its commands, and a Mac's /bin/bash is 3.2: the one
+// of AGENT_TEST_BASH, else the first on PATH, from Homebrew or in the Nix store.
+function newer() {
+  const store = existsSync("/nix/store") ? readdirSync("/nix/store") : [];
+  const shellPath =
+    process.env.AGENT_TEST_BASH ||
+    [
+      "/bin/bash",
+      ...process.env.PATH.split(":").map((folder) => join(folder, "bash")),
+      "/opt/homebrew/bin/bash",
+      "/usr/local/bin/bash",
+      ...store.filter((n) => /-bash(-interactive)?-5\./.test(n)).map((n) => `/nix/store/${n}/bin/bash`),
+    ].find((path) => {
+      const said = spawnSync(path, ["--norc", "-c", "echo $BASH_VERSINFO"], { encoding: "utf8" });
+      return Number(said.stdout) >= 5;
+    });
+  assert.ok(shellPath, "this test takes bash 5 or later: name one in AGENT_TEST_BASH");
+  return { shellPath: { shellPath } };
+}
 
 async function ran(t, shellVisualization, command = usual, more = {}, typed = []) {
   const l = await lab(t, [{ calls: [["bash", { command }]] }, { say: "ok" }]);
@@ -48,8 +69,9 @@ test("each command is shown with how it ended, and what the model reads is uncha
     "set -eu",
     "g() { :; }; g",
   ].join("\n");
-  const off = await ran(t, false, command);
-  const on = await ran(t, true, command, {}, [["ok", "/replay\r", 1]]);
+  const shell = newer();
+  const off = await ran(t, false, command, shell);
+  const on = await ran(t, true, command, shell, [["ok", "/replay\r", 1]]);
   assert.equal(on.told, off.told);
   const steps = plain(on.out);
   assert.match(
