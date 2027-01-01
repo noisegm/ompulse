@@ -40,7 +40,16 @@ pub fn start_awake_at(level: str) -> i32 needs { Machine } {
 
 /// Lets the computer sleep again.
 pub fn start_asleep(holder: i32) needs { Machine } {
-    if holder > 0 { let _ = Posix.kill(0 - holder, 15) }
+    if holder <= 0 { return }
+    let _ = Posix.kill(0 - holder, 15)
+    // It is our child: until we take note of its end it stays in the table of
+    // processes, one for each turn. One that does not heed is made to end.
+    for _ in 0..100 {
+        if Posix.ended(holder, 0, 1, 0) != 0 { return }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let _ = Posix.kill(0 - holder, 9)
+    let _ = Posix.ended(holder, 0, 0, 0)
 }
 
 /// Takes one of the places `providers.maxInFlightRequests` gives a provider,
