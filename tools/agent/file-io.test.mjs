@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -45,6 +45,27 @@ test("ordinary reads and writes share one macOS sandbox process", { skip: proces
   await s.call("write", { path, content: "end" });
   assert.match((await s.call("read", { path })).text, /end/);
   assert.deepEqual(workers(), ids);
+});
+
+test("the syntax checker of a JavaScript project starts before a script is written", { skip: process.platform !== "darwin" }, async (t) => {
+  const parsers = (s) => {
+    const r = spawnSync("/usr/bin/pgrep", ["-P", String(s.child.pid), "-f", "experimental-vm-modules"], { encoding: "utf8" });
+    return r.stdout.split("\n").filter(Boolean);
+  };
+  const files = { "package.json": "{}", "note.txt": "a note\n" };
+  const s = shop(t, ["--tools=read,write"], {}, files);
+  // An answer says that the server has started all it starts.
+  assert.match((await s.call("read", { path: "note.txt" })).text, /a note/);
+  const before = parsers(s);
+  assert.equal(before.length, 1);
+  assert.match((await s.call("write", { path: "work.js", content: "let x = ;" })).text, /SyntaxError/);
+  assert.equal((await s.call("write", { path: "work.js", content: "let x = 1;" })).bad, false);
+  assert.deepEqual(parsers(s), before);
+  for (const [tools, there] of [["--tools=read", files], ["--tools=read,write", { "note.txt": "a note\n" }]]) {
+    const other = shop(t, [tools], {}, there);
+    assert.match((await other.call("read", { path: "note.txt" })).text, /a note/);
+    assert.deepEqual(parsers(other), []);
+  }
 });
 
 test("syntax errors are still returned for JS writes", async (t) => {
