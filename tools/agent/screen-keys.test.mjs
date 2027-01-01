@@ -118,3 +118,58 @@ test("the chords of commands run them", async (t) => {
     assert.match(one.out, said, `Alt+${letter}`);
   }
 });
+
+test("select all, replace, submit and exit use OMP remaps in the PTY", async (t) => {
+  const l = await lab(t, [{ say: "received" }]);
+  bind(l, {
+    "tui.editor.selectAll": "z",
+    "app.exit": "x",
+    "app.session.rename": "j",
+    "app.session.togglePath": "p",
+    "app.session.toggleSort": "s",
+    "app.session.observe": "h",
+  });
+  const r = await l.type([
+    [PROMPT, "discard" + alt("z") + "replacement\r"],
+    ["received", alt("x")],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /there is no such action/);
+  assert.equal(l.asked.length, 1);
+  assert.equal(l.asked[0].body.messages.at(-1).content, "replacement");
+});
+
+test("a remapped interrupt works during a streaming response", async (t) => {
+  const l = await lab(t, [{ say: "started\n\n", later: ["finished"], wait: 8000 }]);
+  bind(l, { "app.interrupt": "x" });
+  const r = await l.type([
+    [PROMPT, "go\r"],
+    ["started", alt("x"), 0.8],
+    ["stopped", "\x04", 0.8],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(r.out, /finished/);
+});
+
+test("session picker handles path, sort and rename without losing the selected chat", async (t) => {
+  const l = await lab(t, []);
+  await l.pipe("original chat\n");
+  bind(l, {
+    "app.session.resume": "g",
+    "app.session.togglePath": "p",
+    "app.session.toggleSort": "s",
+    "app.session.rename": "j",
+  });
+  const r = await l.type([
+    [PROMPT, alt("g")],
+    ["Go to ·", alt("p")],
+    ["Go to ·", alt("s")],
+    ["Go to ·", alt("j")],
+    ["Rename session", "renamed-chat\r"],
+    ["renamed-chat", "\x1b"],
+    [PROMPT, "\x04"],
+  ]);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /renamed-chat/);
+  assert.doesNotMatch(r.out, /there is no such action/);
+});

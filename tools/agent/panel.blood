@@ -7,7 +7,7 @@ pub struct Picked { pub at: u64, pub key: str }
 /// `keys`, those letters are actions instead, and it gives back "" each second,
 /// so that what it shows can be made anew. After a `+` they are actions only
 /// while nothing is typed.
-pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
+pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool = false) -> Option<Picked> needs { std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } {
     let line = Line.with([])
     let mixed = keys.starts_with("+")
     let only = !keys.is_empty() && !mixed
@@ -38,7 +38,8 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
             .Ok(n) => if n == 0 { break },
             .Err(e) => if e.kind is .TimedOut { if !only { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
         }
-        let key = picked_key(std.text.from_utf8_lossy(bytes.view_of()))
+        let raw = std.text.from_utf8_lossy(bytes.view_of())
+        let key = picked_key(raw, session)
         if key.is_empty() { continue }
         // Backspace deletes a row too, while there is no query for it to edit.
         if key == "\x7f" && line.text.is_empty() && keys.contains("\x1b[3~") { key = "\x1b[3~" }
@@ -52,7 +53,7 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64) -> Option<Pick
         if key == "\x1b[6~" { at += 12; continue }
         if key == "\x1b[H" || key == "\x1b[1~" { at = 0; continue }
         if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
-        if key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[") || key == "\x1b[13;2u" || key == "\x1b[27;2;13~") && !key.is_empty() && key != "+" && keys.contains(key)) {
+        if (session && raw != key && (key == "@path" || key == "@sort" || key == "@rename" || key == "@deleteSession")) || key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[") || key == "\x1b[13;2u" || key == "\x1b[27;2;13~") && !key.is_empty() && key != "+" && keys.contains(key)) {
             if key.len() > 1 && key.ends_with("\r") { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
                 for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }

@@ -250,39 +250,130 @@ priv fn glob_at(p: str, i: u64, t: str, k: u64) -> bool {
 
 pub fn media_kind(file: str) -> str {
     let kind = ending(file)
-    if one_of(["mp4", "m4v", "mov", "webm", "mkv", "avi"], kind) { return "video" }
-    if one_of(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"], kind) { return "audio" }
+    if one_of(["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv"], kind) { return "video" }
+    if one_of(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "wma"], kind) { return "audio" }
     ""
 }
 
-/// Preview inside the same confinement as other read tools. Never interpret
-/// a file as a playlist or let its contents select a network protocol.
-priv fn Shop.media_preview(s: Shop, file: str, part: str, medium: str) -> str needs { Machine } fails { Failed } {
-    let target = std.path.join(s.scratch, ".preview-${std.sys.Clock.wall().ns}.jpg")
-    let args: Vec<str> = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mp3,wav,aac,flac,ogg"]
-    let filter: str = "scale=1024:-2:force_original_aspect_ratio=decrease"
-    if medium == "audio" {
-        if !part.is_empty() { fail Failed { why: "audio preview takes the whole file" } }
-        filter = "aformat=channel_layouts=mono,showwavespic=s=1024x200:colors=white"
-    } else if !part.is_empty() {
-        let number: Option<u64> = try std.num.parse_u64(part)
-        if number is .Some(frame) {
-            filter = "select=eq(n\\,$frame),$filter"
-        } else {
-            for k in 0..part.len() {
-                let b = part.byte(k)
-                if (b < 48 || b > 57) && b != 58 && b != 46 { fail Failed { why: "use a frame number or timestamp such as :0:05" } }
-            }
-            args.push("-ss")
-            args.push(part.clone())
+priv fn media_matches(pattern: str, value: str) -> bool {
+    let rule = matcher_of(pattern) ?? return false
+    regex.is_match(rule, value)
+}
+
+/// Integers name frames when used alone, but seconds at either end of a clip.
+priv fn media_seconds(value: str, endpoint: bool) -> Option<f64> {
+    if value.is_empty() { return .None }
+    if value.contains(":") {
+        if !media_matches("^([0-9]+:)?[0-5]?[0-9]:[0-5]?[0-9]([.][0-9]+)?$", value) { return .None }
+        let total: f64 = 0.0
+        for field in std.text.split(value, ":") {
+            total = total * 60.0 + (std.num.parse_f64(field) ?? return .None)
+        }
+        return .Some(total)
+    }
+    if media_matches("^[0-9]+([.][0-9]+)?$", value) {
+        if !endpoint && !value.contains(".") { return .None }
+        return .Some(std.num.parse_f64(value) ?? return .None)
+    }
+    let total: f64 = 0.0
+    let start: u64 = 0
+    for unit in ["h", "m", "s"] {
+        if place(value, unit, start) is .Some(at) {
+            let field = value[start..at]
+            if !media_matches("^[0-9]+([.][0-9]+)?$", field) { return .None }
+            let scale: f64 = if unit == "h" { 3600.0 } else if unit == "m" { 60.0 } else { 1.0 }
+            total += (std.num.parse_f64(field) ?? return .None) * scale
+            start = at + 1
         }
     }
-    for a in ["-i", file.clone(), "-filter_complex", filter.clone(), "-frames:v", "1", "-q:v", "3", target.clone()] { args.push(a.clone()) }
+    if start == value.len() { .Some(total) } else { .None }
+}
+
+priv fn media_range(value: str) -> Option<(f64, f64)> {
+    let both = std.text.split(value, "-")
+    if both.len() != 2 { return .None }
+    let start = media_seconds(both[0], true) ?? return .None
+    let end = media_seconds(both[1], true) ?? return .None
+    if end > start { .Some((start, end - start)) } else { .None }
+}
+
+priv fn media_frame(value: str) -> Option<u64> {
+    let from: u64 = if value.starts_with("frame") { 5 } else if value.starts_with("f") { 1 } else { 0 }
+    let digits = value[from..value.len()]
+    if !media_matches("^[0-9]+$", digits) { return .None }
+    let frame = std.num.parse_u64(digits) ?? return .None
+    if frame <= 9_007_199_254_740_991 { .Some(frame) } else { .None }
+}
+
+/// Restrict both the probe and decoder to the same local, non-playlist formats.
+priv const MEDIA_FORMATS: str = "mov,matroska,webm,avi,mp3,wav,aac,flac,ogg,aiff,asf"
+
+priv fn Shop.media_seconds_on_disk(s: Shop, file: str) -> f64 needs { Machine } {
+    let probe = try s.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", MEDIA_FORMATS,
+        "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-i", file.clone()], 10)
+    if probe is .Ok(ran) && ran.code == 0 { return std.num.parse_f64(std.text.trim(ran.text)) ?? 0.0 }
+    0.0
+}
+
+/// Preview inside the same confinement as other read tools.
+priv fn Shop.media_preview(s: Shop, file: str, part: str, medium: str) -> str needs { Machine } fails { Failed } {
+    let target = std.path.join(s.scratch, ".preview-${std.sys.Clock.wall().ns}.png")
+    let args: Vec<str> = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", MEDIA_FORMATS]
+    let filter: str = "scale=1024:-2:force_original_aspect_ratio=decrease"
+    let label: str = "Video frame"
+    let position = std.text.lower(std.text.trim(part))
+    let range = media_range(position)
+    if range is .Some(clip) {
+        args.push("-ss")
+        args.push(std.text.fmt_f64_fixed(clip.0, 6))
+        args.push("-t")
+        args.push(std.text.fmt_f64_fixed(clip.1, 6))
+    }
+    if medium == "audio" {
+        if !position.is_empty() && range is .None { fail Failed { why: "use an ascending audio range such as :0:05-0:10" } }
+        filter = "aformat=channel_layouts=mono,showwavespic=s=1024x200:colors=white"
+        label = "Audio waveform"
+    } else if position.is_empty() || range is .Some(_) {
+        // Six evenly spaced thumbnails, like OMP's fallback for image-only models.
+        let duration = match range { .Some(clip) => clip.1, .None => s.media_seconds_on_disk(file) }
+        let spacing = if duration > 0.0 { std.text.fmt_f64_fixed(duration, 6) } else { "6" }
+        filter = "fps=6/$spacing,scale=320:-1,tile=3x2"
+        label = "Video preview grid"
+    } else if media_frame(position) is .Some(frame) {
+        filter = "select=eq(n\\,$frame),$filter"
+    } else if media_seconds(position, false) is .Some(seconds) {
+        args.push("-ss")
+        args.push(std.text.fmt_f64_fixed(seconds, 6))
+    } else {
+        fail Failed { why: "use a frame number, timestamp or ascending range such as :f4, :0:05 or :1s-3s" }
+    }
+    for a in ["-i", file.clone(), "-filter_complex", filter.clone(), "-frames:v", "1", target.clone()] { args.push(a.clone()) }
     let ran = s.run(args, 60)?
     let data = try std.sys.Fs.read_regular_bounded_nofollow(target, 8_000_000)
     let _ = try std.sys.Fs.remove(target)
     let .Ok(bytes) = data else { fail Failed { why: "cannot preview $file with ffmpeg${what_failed(ran)}" } }
     if ran.code != 0 || bytes.len() == 0 { fail Failed { why: "no $medium at $part in $file${what_failed(ran)}" } }
-    let label = if medium == "audio" { "Audio waveform" } else { "Video frame" }
-    "${PICTURE}image/jpeg ${std.enc.base64_str(bytes, .Standard)}\n$label from $file${if part.is_empty() { "" } else { ":$part" }}"
+    "${PICTURE}image/png ${std.enc.base64_str(bytes, .Standard)}\n$label from $file${if part.is_empty() { "" } else { ":$part" }}"
+}
+
+test "OMP frame and time selectors have distinct units" {
+    assert media_frame("frame0") == .Some(0)
+    assert media_frame("f16") == .Some(16)
+    assert media_frame("16") == .Some(16)
+    assert media_frame("9007199254740992") is .None
+    assert media_seconds("16", false) is .None
+    assert media_seconds("1h2m3.5s", false) == .Some(3723.5)
+    assert media_seconds("1:02:03.5", false) == .Some(3723.5)
+    assert media_seconds("1.5", false) == .Some(1.5)
+    for invalid in ["", "0:60", "00:00:60", "1s2m", "1.5.6s", "1s2s", "2ms", ".3", "0:01:2:3"] {
+        assert media_seconds(invalid, false) is .None
+    }
+}
+
+test "OMP media ranges are ascending pairs of times" {
+    assert media_range("30-1m") == .Some((30.0, 30.0))
+    assert media_range("1:00-1m5.5s") == .Some((60.0, 5.5))
+    for invalid in ["4-4", "2-1", "-5", "1-2-3", "frame4-6"] {
+        assert media_range(invalid) is .None
+    }
 }

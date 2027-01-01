@@ -1,0 +1,28 @@
+namespace agent
+
+test "enhanced terminal chords distinguish the OMP editing shortcuts" {
+    assert chord_bytes("super+a") == ["\x1b[97;9u"]
+    assert chord_bytes("ctrl+.") == ["\x1b[46;5u"]
+    assert chord_bytes("ctrl+shift+p") == ["\x1b[112;6u"]
+    assert chord_bytes("ctrl+shift+6") == ["\x1e"]
+    assert chord_bytes("shift+enter") == ["\x1b[13;2u"]
+}
+
+test "select all replaces a multibyte PTY draft and supports undo" {
+    let l = Line {}
+    l.remap = [("\x1b[97;9u", "@selectAll"), ("\x1a", "@undo")]
+    l.put("one\n雪🙂")
+    let _ = l.press("\x1b[97;9u")
+    assert l.draft_anchor == .Some(0) && l.at == l.text.len()
+    let _ = l.press("x")
+    assert l.text == "x"
+    let _ = l.press("\x1a")
+    assert l.text == "one\n雪🙂"
+}
+
+test "the two shift enter encodings insert a newline without submitting" {
+    let l = Line {}
+    assert l.press("\x1b[13;2u") is .Nothing
+    assert l.press("\x1b[27;2;13~") is .Nothing
+    assert l.text == "\n\n"
+}

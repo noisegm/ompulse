@@ -56,6 +56,7 @@ fn Line.step_back(mut l: Line, undo: bool) {
 
 priv fn Line.command(mut l: Line, name: str, yanked: u64) {
     match name {
+        "@selectAll" => { l.draft_anchor = .Some(0); l.at = l.text.len() },
         "@wordLeft" => l.at = l.word(),
         "@wordRight" => l.at = l.word_after(),
         "@deleteWord" => l.cut(l.at, l.word_after()),
@@ -118,12 +119,12 @@ priv fn Line.home_key(mut l: Line, key: str) -> bool {
 // Native selections use half-open UTF-8 ranges in the original input.
 pub fn Line.draft_span(l: Line) -> Option<(u64, u64)> {
     let a = l.draft_anchor ?? return .None
-    if !l.home || a == l.at || a > l.text.len() || !std.text.is_char_boundary(l.text, a) { return .None }
+    if a == l.at || a > l.text.len() || !std.text.is_char_boundary(l.text, a) { return .None }
     .Some((std.num.min(a, l.at), std.num.max(a, l.at)))
 }
 
 priv fn Line.draft_key(mut l: Line, key: str) -> bool {
-    if !l.home || l.normal { return false }
+    if (!l.home && l.draft_anchor is .None) || l.normal { return false }
     if key == "\x1b[93;1~" {
         l.draft_anchor = .Some(0)
         l.at = l.text.len()
@@ -176,10 +177,15 @@ pub fn Line.press(mut l: Line, typed: str) -> Asked {
         }
         return .Nothing
     }
+    if typed == "\x03" && l.copy_selection && l.draft_span() is .Some(span) {
+        l.copy_out(l.text[span.0..span.1].clone())
+        return .Nothing
+    }
     if l.draft_key(typed) { return .Nothing }
     if !l.home_menu.is_empty() && l.home_key(typed) { return .Nothing }
     let name: str = typed.clone()
     for r in l.remap { if r.0 == typed { name = r.1.clone() } }
+    if name == "@spelling" || name == "@suspend" { l.order = name.clone(); return .Order }
     let yanked = l.yanked
     l.yanked = 0
     let typing = !name.is_empty() && name.byte(0) >= 32 && name.byte(0) != 127 && !name.starts_with("@")

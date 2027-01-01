@@ -350,6 +350,28 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             },
             .Find => { line.close_dock(); std.sys.Stdio.write_out(in_kept_theme(done))?; return .Find },
             .Order => {
+                if line.order == "@spelling" {
+                    let word = line.word_before()
+                    let choices: Vec<str> = []
+                    for w in line.wrong { if w.len() > 1 && w[0] == word { choices = [g.clone() for g in w[1..w.len()]] } }
+                    if choices.is_empty() { line.note = "No spelling suggestions" }
+                    else if choose_one("Spelling", choices, "", 0) is .Some(p) {
+                        line.keep(line.text, line.at)
+                        line.swap_word(choices[p.at])
+                    }
+                    asked = .Nothing
+                    drawn = ""
+                    continue
+                }
+                if line.order == "@suspend" {
+                    std.sys.Stdio.write_out("\x1b[?2004l\x1b[?25h")?
+                    let _ = Posix.kill(Posix.pid(), if std.os.target() is .MacOs { 18i32 } else { 20i32 })
+                    std.sys.Stdio.write_out("\x1b[?2004h")?
+                    line.redraw = true
+                    drawn = ""
+                    asked = .Nothing
+                    continue
+                }
                 // A stale native button must never become a chat prompt.
                 if line.order.starts_with("omp-live:") {
                     if structured && !live_card.is_empty() {

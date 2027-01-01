@@ -67,7 +67,7 @@ test("keybindings.yml moves editing keys and commands, and says what it cannot",
   settings(
     l,
     {},
-    "tui.input.submit: Alt+S\ntui.editor.deleteToLineStart: [Alt+U]\napp.plan.toggle: Alt+Shift+P\napp.nothing: ctrl+x\napp.history.search: ctrl+shift+f\n",
+    "tui.input.submit: Alt+S\ntui.editor.deleteToLineStart: [Alt+U]\napp.plan.toggle: Alt+Shift+P\napp.nothing: ctrl+x\napp.history.search: ctrl+shift+f\napp.session.new: invalid+key\n",
   );
   const r = await l.type([
     ["› ", "\x1bP"],
@@ -80,7 +80,8 @@ test("keybindings.yml moves editing keys and commands, and says what it cannot",
   assert.match(said(l), /one$/);
   assert.doesNotMatch(said(l), /junk/);
   assert.match(r.out, /app\.nothing: there is no such action/);
-  assert.match(r.out, /cannot tell ctrl\+shift\+f apart/);
+  assert.doesNotMatch(r.out, /cannot tell ctrl\+shift\+f apart/);
+  assert.match(r.out, /cannot tell invalid\+key apart/);
 });
 
 test("statusLine presets, own segments, separators and ascii symbols", async (t) => {

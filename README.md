@@ -29,11 +29,13 @@ Once you have reviewed the folder, run `ompulse chat` and choose a provider. Con
 
 For the integration tests, set `CHECKOUT_BIN` to the absolute path of Blood Issues' `checkout` executable. Cross-project tests use a sibling Ternfusion checkout or BT_AGENTS_SOURCE, plus separately installed ISSUES_BIN and FLYWHEEL_BIN for the optional automation services. See the [agent guide](tools/agent/README.md) and [search guide](tools/code-index/README.md).
 
+Command tracing needs Bash 5 or later. On macOS, set `shellPath` to the absolute path of a newer Bash. To exercise the tracing tests with that shell, set `AGENT_TEST_BASH` to the same path when running `tools/agent/shell-drawn.test.mjs`.
+
 ## Compatibility
 
 RPC supports context breakdown, dictation commands and local word completion. Prediction providers, voice input and some login and analysis tools still depend on the host. Use a local fake model to test without a subscription.
 
-With FFmpeg available, the read tool can preview an audio waveform or a video frame. Try `clip.mp4:4` for frame 4 or `clip.mp4:0:01` for one second. Native audio and video attachments, clips and transcripts still need work.
+With FFmpeg and ffprobe on PATH, the read tool can preview local video as a six-frame grid and audio as a waveform. For a single video frame, use `clip.mp4:4`, `clip.mp4:f4` or `clip.mp4:frame4`. To seek by time, use `clip.mp4:0:01.5` or `clip.mp4:1.5s`. A range such as `clip.mp4:5-10` or `voice.aiff:1m-1m5s` limits the preview. Integers in ranges are seconds. Previews are PNG images. Native audio and video attachments, playable clips and transcripts still need work.
 
 The [component manual](tools/agent/README.md) includes optional integrations from the original development environment. Those programs and services are separate from this source release.
 

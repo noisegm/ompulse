@@ -84,7 +84,7 @@ pub const FULL_KEYS: [(str, str); 22] = [
     ("app.transcript.selectRight", ""), ("app.transcript.selectUp", ""),
     ("app.transcript.selectDown", ""), ("app.transcript.selectLineStart", ""),
     ("app.transcript.selectLineEnd", ""), ("app.transcript.clearSelection", ""),
-    ("app.transcript.copySelection", "alt+c"), ("app.links.hint", "alt+o"),
+    ("app.transcript.copySelection", "alt+c ctrl+shift+c super+c"), ("app.links.hint", "alt+o"),
     ("app.tools.expand", "ctrl+o"), ("app.btw.fold", "alt+s"),
 ]
 

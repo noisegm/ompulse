@@ -180,13 +180,19 @@ test(
     assert.match(before, /chat_style = "reader"/);
     const profile = server(t, ["--answering"], { env: attached(binary, env.HSM_TERM_SOCKET) });
     const fields = (await listed(profile)).inputSchema.properties.patch.properties;
-    const reported = JSON.parse((await profile.call(tool)).text).current;
+    const { current: reported, themes } = JSON.parse((await profile.call(tool)).text);
+    assert.ok(themes.includes(reported.theme), "the current theme must be available for undo");
+    // Theme titles shown in the palette can differ from the current ctl identifiers.
+    const alternate = themes.find(
+      (name) => name !== reported.theme && !/^(agent|omp(-.*)?|System|Light|Dark|Blood Light|Blood Dark)$/.test(name),
+    );
+    assert.ok(alternate, "terminal_settings did not advertise an alternate theme");
     assert.deepEqual(Object.keys(reported).sort(), Object.keys(fields).sort());
     const patch = {};
     for (const [key, spec] of Object.entries(fields)) {
       if (spec.type === "boolean") patch[key] = !reported[key];
       else if (spec.enum) patch[key] = spec.enum.find((v) => v !== reported[key]);
-      else if (key === "theme") patch[key] = "Blood Light";
+      else if (key === "theme") patch[key] = alternate;
       else patch[key] = spec.maximum !== reported[key] ? spec.maximum : spec.minimum;
     }
     assert.equal(Object.keys(patch).length, 40);
@@ -209,7 +215,9 @@ test(
     );
     await ui.see(/Display updated\./);
     assert.ok(l.asked[0].body.tools.some((x) => x.function.name === tool));
-    const receipt = JSON.parse(l.asked[1].body.messages.find((m) => m.role === "tool").content);
+    const result = l.asked[1].body.messages.find((m) => m.role === "tool").content;
+    assert.doesNotMatch(result, /^Failed:/);
+    const receipt = JSON.parse(result);
     assert.deepEqual(receipt.changed.sort(), Object.keys(patch).sort());
     assert.match(ctl("settings").stdout, /chat_style = "spine"/);
     const s = server(t, ["--answering"], { env: l.env });
@@ -223,6 +231,10 @@ test(
       /interface_layout/,
     );
     assert.match((await s.call("terminal_control", { words: ["help"] })).text, /configure KEY/);
+    const updated = JSON.parse((await s.call(tool)).text);
+    for (const theme of ["Blood Light", "Blood Dark", reported.theme]) {
+      assert.ok(updated.themes.includes(theme), `missing ${theme} after setting ${alternate}`);
+    }
     const undo = await s.call(tool, receipt.undo);
     assert.equal(undo.bad, false, undo.text);
     assert.equal(ctl("settings").stdout, before);

@@ -14,7 +14,11 @@ async function ran(t, shellVisualization, command = usual, more = {}, typed = []
   mkdirSync(join(l.root, "config"), { recursive: true });
   writeFileSync(
     join(l.root, "config", "config.json"),
-    JSON.stringify({ display: { shellVisualization }, ...more }),
+    JSON.stringify({
+      display: { shellVisualization },
+      ...(process.env.AGENT_TEST_BASH && { shellPath: { shellPath: process.env.AGENT_TEST_BASH } }),
+      ...more,
+    }),
   );
   const r = await l.type([["› ", "try\r"], ...typed, ["ok", "\x04", 1.2]], "--yolo");
   assert.equal(r.code, 0, r.err + r.out);

@@ -716,8 +716,9 @@ test("a live call takes the speaker, the filters and the wake lock asked for", a
   provider(l, far.url);
   const at = join(l.root, "config", "config.json");
   const c = JSON.parse(readFileSync(at, "utf8"));
+  const mac = process.platform === "darwin";
   c.live = {
-    outputDevice: "hw:7",
+    outputDevice: mac ? "7" : "hw:7",
     noiseSuppression: true,
     autoGain: true,
     sleepPrevention: "idle",
@@ -725,7 +726,8 @@ test("a live call takes the speaker, the filters and the wake lock asked for", a
   writeFileSync(at, JSON.stringify(c));
   // Stand-ins that write down how they were started.
   const started = join(l.root, "started");
-  for (const name of ["ffmpeg", "aplay", "systemd-inhibit"]) {
+  const commands = mac ? ["ffmpeg", "caffeinate"] : ["ffmpeg", "aplay", "systemd-inhibit"];
+  for (const name of commands) {
     writeFileSync(
       join(l.root, "bin", name),
       `#!/bin/sh\necho "${name} $*" >> ${started}\nexec sleep 3\n`,
@@ -738,11 +740,17 @@ test("a live call takes the speaker, the filters and the wake lock asked for", a
   s.type("/live\r");
   const said = await until(() => {
     const all = existsSync(started) ? readFileSync(started, "utf8") : "";
-    return ["ffmpeg", "aplay", "systemd-inhibit"].every((n) => all.includes(n)) && all;
+    const speaker = mac ? "audiotoolbox" : "aplay";
+    return commands.every((n) => all.includes(n)) && all.includes(speaker) && all.includes("-af") && all;
   }, "all three were started");
   assert.match(said, /ffmpeg .*-af afftdn,dynaudnorm/);
-  assert.match(said, /aplay -q -D hw:7 /);
-  assert.match(said, /systemd-inhibit --what=idle /);
+  if (mac) {
+    assert.match(said, /ffmpeg .*-f audiotoolbox -audio_device_index 7 /);
+    assert.match(said, /caffeinate -i -w [0-9]+/);
+  } else {
+    assert.match(said, /aplay -q -D hw:7 /);
+    assert.match(said, /systemd-inhibit --what=idle /);
+  }
   s.type("\u000c");
 });
 

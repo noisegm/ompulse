@@ -1179,7 +1179,13 @@ setTimeout(() => {}, 60_000);
 
 /** A project with a fault, on a "GitHub" that is a folder and a small script. */
 function forge(l) {
-  const git = (...a) => execFileSync("git", a, { cwd: l.src, encoding: "utf8" }).trimEnd();
+  // CI identity variables override the project's author and committer settings.
+  for (const role of ["AUTHOR", "COMMITTER"]) {
+    delete l.env[`GIT_${role}_NAME`];
+    delete l.env[`GIT_${role}_EMAIL`];
+  }
+  const git = (...a) =>
+    execFileSync("git", a, { cwd: l.src, env: l.env, encoding: "utf8" }).trimEnd();
   const remote = join(l.root, "remote.git");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
   writeFileSync(join(l.src, "add.sh"), "echo $(($1 - $2))\n");

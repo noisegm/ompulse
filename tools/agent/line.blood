@@ -20,6 +20,7 @@ pub struct Line {
     pub home_index: u64 = 0
     completions: CompletionMemory = CompletionMemory {}
     promoted: bool = false
+    pub copy_selection: bool = true
     pub draft_anchor: Option<u64> = .None
     pub home_starts: Vec<u64> = []
     pub dismissed: str = ""
@@ -333,7 +334,7 @@ pub fn Line.basic(mut l: Line, typed: str) -> Asked {
         "\r" => return .Send,
         "\u{1b}" => if l.takes_escape() { l.leave() } else { l.escapes += 1 },
         // Ctrl-J, and Alt-Enter.
-        "\n" | "\u{1b}\r" => l.insert("\n"),
+        "\n" | "\u{1b}\r" | "\x1b[13;2u" | "\x1b[27;2;13~" => l.insert("\n"),
         "\u{3}" => return if l.text.is_empty() { .Quit } else { .Drop },
         "\u{4}" => if l.text.is_empty() { return .Quit } else { l.cut(l.at, l.after(l.at)) },
         "\u{7f}" | "\u{8}" => l.cut(l.before(l.at), l.at),
