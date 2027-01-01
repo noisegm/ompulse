@@ -17,9 +17,12 @@ __attribute__((noinline)) int gate(const char *s) { return secret_check(s) + 1; 
 int main(int argc, char **argv) { printf("%d\\n", gate(argc > 1 ? argv[1] : "")); return 0; }
 `;
 
-/** A Mac puts `_` before the names of C, and arm64 calls with `bl`; read here as x86 Linux has it. */
+/** What a Mac puts before the names of C. */
+const MAC = process.platform === "darwin" ? "_" : "";
+
+/** Without that, and with the `bl` of arm64 as `call`: as x86 Linux has it. */
 const plain = (text) => {
-  const named = process.platform === "darwin" ? text.replace(/(?<!\w)_(?=[a-z])/gu, "") : text;
+  const named = MAC ? text.replace(/(?<!\w)_(?=[a-z])/gu, "") : text;
   return process.arch === "arm64" ? named.replace(/(?<=\s)bl(?=\s)/gu, "call") : named;
 };
 
@@ -562,18 +565,19 @@ test(
       await s.answer("y");
       const r = await call;
       assert.equal(r.bad, false, r.text);
-      return r.text;
+      return plain(r.text);
     };
     const names = await run(
       "found = {f.getName(): f for f in currentProgram.getFunctionManager().getFunctions(True)}\nsorted(found)",
     );
     assert.match(names, /'gate'[^]*'secret_check'/);
     // The same program stays open: what was found is still good.
-    assert.match(await run("str(ghidra.getFunctionAt(found['gate'].getEntryPoint()))"), /'gate'/);
+    assert.match(await run(`str(ghidra.getFunctionAt(found['${MAC}gate'].getEntryPoint()))`), /'gate'/);
     const c = await run(`from ghidra.app.decompiler import DecompInterface
 ask = DecompInterface(); ask.openProgram(currentProgram)
-print(ask.decompileFunction(found['gate'], 60, monitor).getDecompiledFunction().getC())`);
+print(ask.decompileFunction(found['${MAC}gate'], 60, monitor).getDecompiledFunction().getC())`);
     assert.match(c, /secret_check\(/);
+    assert.match(await run("pseudocode('gate')"), /secret_check\(/);
     assert.match(
       await run("[str(f.getName()) for f in project.getProjectData().getRootFolder().getFiles()]"),
       /'prog'/,
@@ -608,7 +612,7 @@ test(
     const code =
       "sorted(f.getName() for f in currentProgram.getFunctionManager().getFunctions(True))";
     assert.match(
-      await d({ action: "exec", id, code, timeout: 240 }, "y"),
+      plain(await d({ action: "exec", id, code, timeout: 240 }, "y")),
       /'gate'[^]*'secret_check'/,
     );
     const c = await d({ action: "exec", id, code: "pseudocode('gate')", timeout: 240 }, "y");

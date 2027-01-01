@@ -327,6 +327,7 @@ def pseudocode(t):
     currentProgram = _flat().getCurrentProgram()
     from_name = [str(t)] + [m["from"] for m in NOTES["renames"] if m["to"] == t]
     manager = currentProgram.getFunctionManager()
+    if MACHO: from_name += ["_" + n for n in from_name]
     found = [f for f in manager.getFunctions(True) if f.getName() in from_name]
     if not found: raise KeyError("Ghidra has no function %s" % t)
     from ghidra.app.decompiler import DecompInterface
@@ -417,7 +418,10 @@ class _Ninja:
         return getattr(_Ninja._bv, name)
 # Ghidra's own objects, where it is installed: pyghidra runs it headless in this
 # process, and analyses the program at first use.
-GHIDRA = sys.argv[5]
+GHIDRA, PROJECTS = sys.argv[5], sys.argv[6]
+# On Linux it is mounted for the worker; on a Mac the worker makes and removes it.
+OWN_PROJECTS = GHIDRA and sys.platform != "linux"
+if OWN_PROJECTS: os.mkdir(PROJECTS, 0o700)
 GHIDRA_NAMES = {"ghidra", "flat", "program", "currentProgram", "project", "monitor", "pyghidra", "jpype"}
 _api = None
 def _flat():
@@ -449,12 +453,11 @@ def _flat():
         monitor = TaskMonitor.DUMMY
     return _api
 def _project():
-    """The Linux worker has its own project mount outside the hidden state path."""
+    """The worker has a folder of its own for this, outside the hidden state path."""
     global project
     if "project" not in globals():
         import tempfile
-        parent = "/tmp/ghidra-project" if sys.platform == "linux" else "/tmp"
-        project = pyghidra.open_project(tempfile.mkdtemp(dir=parent), "exec", create=True)
+        project = pyghidra.open_project(tempfile.mkdtemp(dir=PROJECTS), "exec", create=True)
         project.getProjectData().getRootFolder().createFile(program.getName(), program, monitor)
 if BACKEND == "radare2": r2 = _Own()
 if BACKEND == "rizin": rz = _Own()
@@ -565,6 +568,9 @@ def _serve(idle):
     _drop()
 _serve(int(sys.argv[3]))
 if _idalib: _idalib.close_database(False)
+if OWN_PROJECTS:
+    import shutil
+    shutil.rmtree(PROJECTS, ignore_errors=True)
 # A Java machine that was started would hold the process.
 sys.stdout.flush()
 os._exit(0)
@@ -640,11 +646,13 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
         std.sys.Fs.write_atomic(std.path.join(folder, "helpers.py"), HELPERS)?
         std.sys.Fs.write_atomic(std.path.join(folder, "backend"), kind)?
         let inside = std.sys.Fs.resolve(folder)?
-        let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true, ghidra_project: !ghidra.is_empty() }
+        // A name no one can guess, and the worker refuses one that is there.
+        let projects = if ghidra.is_empty() { "" } else if std.os.linux() { "/tmp/ghidra-project" } else { std.text.trim(desk_run(["/usr/bin/mktemp", "-u", "/private/tmp/agent-ghidra.XXXXXXXXXX"])?) }
+        let box = Shop { root: s.root.clone(), scratch: inside.clone(), network: .None, log: std.path.join(inside, "log.jsonl"), looking: true, ghidra_project: projects.clone() }
         let words: Vec<str> = ["/usr/bin/env"]
         if !jdk.is_empty() { words.push("JAVA_HOME=$jdk") }
         for w in python { words.push(w.clone()) }
-        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), if ghidra.is_empty() { "" } else { ghidra.clone() }] { words.push(w.clone()) }
+        for w in [std.path.join(inside, "helpers.py"), program.clone(), inside.clone(), "$idle", backend.clone(), ghidra.clone(), projects.clone()] { words.push(w.clone()) }
         let cmd = box.confined(words, false)
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
         match child.detach() {

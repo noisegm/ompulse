@@ -99,8 +99,9 @@ pub struct Shop {
     pub root: str
     /// Temporary files of the commands. These may be changed too.
     pub scratch: str
-    /// Ghidra rejects a project path with any hidden ancestor.
-    pub ghidra_project: bool = false
+    /// The folder of a Ghidra project, or empty. Ghidra rejects a path with any
+    /// hidden ancestor, so it is not under `scratch`.
+    pub ghidra_project: str = ""
     pub network: Network
     /// Every action is written here, out of the agent's reach.
     pub log: str
@@ -277,7 +278,7 @@ priv fn Shop.walls(s: Shop, home: str, terminal: bool, shut: [str], reads: bool)
     }
     // An empty, private filesystem for the lifetime of this worker. Neither
     // the host /tmp nor the rest of the guest /tmp is writable here.
-    if s.ghidra_project { out.push("--tmpfs"); out.push("/tmp/ghidra-project") }
+    if !s.ghidra_project.is_empty() { out.push("--tmpfs"); out.push(s.ghidra_project.clone()) }
     for h in hidden { out.push("--remount-ro"); out.push(h.clone()) }
     out.push("--")
     out
@@ -378,6 +379,7 @@ pub fn Shop.confined_command(s: Shop, words: [str], terminal: bool, remember: bo
             }
         } else {
             let caches = named_folders("AGENT_SHOP_ALSO")
+            if !s.ghidra_project.is_empty() { caches.push(s.ghidra_project.clone()) }
             for a in ["/usr/bin/sandbox-exec", "-p", "${rules(s.network, s.looking, s.also.len(), shut.len(), caches.len())}${s.browser_ports_shut()}", "-D", "ROOT=${s.root}", "-D", "SCRATCH=${s.scratch}", "-D", "HOME=$home"] { all.push(a.clone()) }
             for k in 0..s.also.len() { all.push("-D"); all.push("ALSO$k=${s.also[k]}") }
             for k in 0..shut.len() { all.push("-D"); all.push("CLOSED$k=${shut[k]}") }
