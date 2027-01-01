@@ -1,0 +1,102 @@
+namespace agent
+
+priv fn bgrep_said(words: [str], text: str, most: u64 = 0) -> str {
+    let all: Vec<str> = ["bgrep"]
+    for w in words { all.push(w.clone()) }
+    let asked = bgrep_asked(all) ?? return "refused"
+    let a = asked ?? return "not asked"
+    let rule = bgrep_rule(a) ?? return "invalid"
+    let out: str = ""
+    let row: u64 = 1
+    let n = bgrep_in(rule, "f", text, most, mut row, mut out)
+    assert n == std.text.lines(out).len()
+    out
+}
+
+test "bgrep prints the lines that fit with their numbers" {
+    let text = "one\ntwo needle needle\r\n\nNeedle four\nlast needle"
+    assert bgrep_said(["-F", "needle"], text) == "f:2:two needle needle\nf:5:last needle\n"
+    assert bgrep_said(["nee.le$$"], text) == "f:2:two needle needle\nf:5:last needle\n"
+    assert bgrep_said(["-i", "^needle"], text) == "f:4:Needle four\n"
+    assert bgrep_said(["-i", "-F", "NEEDLE"], text, 2) == "f:2:two needle needle\nf:4:Needle four\n"
+    assert bgrep_said(["^$$"], text) == "f:3:\n"
+    assert bgrep_said(["nothing|neither"], text) == ""
+    assert bgrep_said(["-F", "a.b(c"], "a.b(c\naxb(c\n") == "f:1:a.b(c\n"
+}
+
+test "bgrep finds one of several words and letters of any case inside a pattern" {
+    assert bgrep_said(["(alpha|beta) gamma"], "beta gamma\nalpha\n") == "f:1:beta gamma\n"
+    assert bgrep_said(["(?i)alpha"], "x\nALPHA\n") == "f:2:ALPHA\n"
+}
+
+test "a pattern of several lines fits each of them" {
+    assert bgrep_said(["-F", "a.b\nc"], "axb\na.b\nc\n") == "f:2:a.b\nf:3:c\n"
+    assert bgrep_said(["a.b\n^c"], "axb\ndc\nc\n") == "f:1:axb\nf:3:c\n"
+}
+
+test "bgrep cuts long lines" {
+    let long = "needle${std.text.repeat("x", 5_000)}\nneedle\n"
+    let said = std.text.lines(bgrep_said(["-F", "needle"], long))
+    assert said.len() == 2
+    assert said[0].len() == 2_052
+    assert said[1] == "f:2:needle"
+}
+
+test "bgrep refuses what it does not know" {
+    assert bgrep_said(["-x", "needle"], "needle") == "refused"
+    assert bgrep_said([], "needle") == "refused"
+    assert bgrep_said(["foo("], "foo(") == "invalid"
+    assert bgrep_said(["--", "-x"], "-x\n") == "f:1:-x\n"
+}
+
+test "sizes are written as ls -h writes them" {
+    for x in [(0u64, "0B"), (999, "999B"), (1_000, "1.0K"), (1_536, "1.5K"), (10_189, "10K"), (12_288, "12K"), (1_048_576, "1.0M"), (5_368_709_120, "5.0G")] { assert short_size(x.0) == x.1 }
+}
+
+test "a search for the tools says how it ends and what it found" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let tmp = std.test.TempDir.with_prefix("bgrep")?
+        defer tmp.close()?
+        std.sys.Fs.make_dir_all(tmp.join("sub/.git")?)?
+        std.sys.Fs.write_atomic(tmp.join("b.txt")?, "no\nneedle\n")?
+        std.sys.Fs.write_atomic(tmp.join("sub/.git/c")?, "needle\n")?
+        let at = tmp.path()
+        assert blood_told(["bgrep", "-F", "--", "needle", at.clone()]) == "0\n$at/b.txt:2:needle\n"
+        assert blood_told(["bgrep", "--", "absent", at.clone()]) == "1\n"
+        assert blood_told(["bfind", at.clone()]) == "0\n$at/b.txt\n"
+        let listed = std.text.lines(blood_told(["bls", at.clone()]))
+        assert listed.len() == 3 && listed[0] == "0" && listed[1] == "b.txt\t10B" && listed[2].starts_with("sub/\t")
+        std.sys.Fs.write_atomic(tmp.join("b.txt")?, "needle\0\n")?
+        assert blood_told(["bgrep", "-F", "--", "needle", at.clone()]) == "1\n"
+        // Longer than what is held at once: the numbers of the lines go on.
+        let line = "${std.text.repeat("x", 99)}\n"
+        let long = std.text.repeat(line, 100_000)
+        std.sys.Fs.write_atomic(tmp.join("b.txt")?, "${long}needle one\n${long}a needle")?
+        for flag in ["-F", "-i"] { assert blood_told(["bgrep", flag.clone(), "--", "needle", at.clone()]) == "0\n$at/b.txt:100001:needle one\n$at/b.txt:200002:a needle\n" }
+        for words in [["bgrep", "--", "foo(", at.clone()], ["bfind", "$at/none", "", ""], ["rm", at.clone(), "", ""]] { assert blood_told(words).starts_with("2\n") }
+    }
+}
+
+/// Changes who may read `path`, which the library has no call for.
+priv fn allow(mode: str, path: str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/bin/chmod")
+    cmd.args = [mode.clone(), path.clone()]
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+test "nothing found is an error where a folder could not be read" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let tmp = std.test.TempDir.with_prefix("bgrep")?
+        defer tmp.close()?
+        let (at, shut) = (tmp.path(), tmp.join("shut")?)
+        std.sys.Fs.make_dir_all(shut)?
+        std.sys.Fs.write_atomic(tmp.join("open.txt")?, "one\n")?
+        allow("000", shut)
+        let none = blood_told(["bgrep", "-F", "--", "two", at.clone()])
+        let some = blood_told(["bgrep", "-F", "--", "one", at.clone()])
+        allow("755", shut)
+        assert none == "2\nno match in what could be read; 1 file or folder could not be"
+        assert some == "0\n$at/open.txt:1:one\n"
+        assert blood_told(["bgrep", "-F", "--", "two", at.clone()]) == "1\n"
+    }
+}

@@ -12,7 +12,7 @@ priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent
 priv struct Reach { name: str, far: bool, link: u64, real: str, about: str, schema: str }
 
 /// Tools of other programs (Model Context Protocol), for as long as one turn.
-pub struct Outside { priv files: LocalWorker = LocalWorker {}, priv syntax: LocalWorker = LocalWorker {}, priv late: Vec<str>, priv spaces: Vec<str>, priv window: u64, priv news: bool, priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
+pub struct Outside { priv files: LocalWorker = LocalWorker {}, priv syntax: LocalWorker = LocalWorker {}, priv late: Vec<str>, priv spaces: Vec<str>, priv window: u64, priv news: bool, priv links: Vec<Link>, priv starting: Vec<Link> = [], priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
 
 @derive(std.Json)
 priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
@@ -40,13 +40,16 @@ pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
 }
 
 pub fn Outside.close(move o: Outside) needs { Machine } {
-    let Outside { links, peers, files, syntax, .. } = move o
+    let Outside { links, starting, peers, files, syntax, .. } = move o
     files.stop_worker()
     syntax.stop_worker()
     for p in move peers { p.end() }
     for l in move links { let Link { child, .. } = move l; child.abort() }
+    for l in move starting { let Link { child, .. } = move l; child.abort() }
 }
 
+/// All are started before the first has to answer, so that together they take as
+/// long as the slowest. They are met in the order of their names.
 priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Failed } {
     let text = std.sys.Fs.read_text(s.servers) ?? fail Failed { why: "cannot read ${s.servers}" }
     let read = try std.json.decode<Servers>(text)
@@ -56,12 +59,14 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
     o.window = start_mcp_window(s)
     o.news = knob_on(s.root, "mcp", "notifications", false)
     let most = knob_number(s.root, "mcp", "namespaceThreshold", 12.0).to_u64()
+    // Who is next: one of the `sites`, or the next that is starting here.
+    let turns: Vec<Option<u64>> = []
     for name in names {
         let v = all.mcpServers.get(name) ?? continue
         if v.disabled { continue }
         if !v.url.is_empty() {
             o.sites.push(site(name, v.url, v.headers, s.scratch)?)
-            o.meet(true, o.sites.len() - 1)?
+            turns.push(.Some(o.sites.len() - 1))
             continue
         }
         if v.command.is_empty() { fail Failed { why: "MCP server $name has neither a command nor a url" } }
@@ -74,7 +79,16 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
         for key in v.env.keys() { env.push("$key=${v.env.get(key) ?? ""}") }
         cmd.env = .Some(env)
         let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot run MCP server $name: ${kind.message()}" } }
-        o.links.push(Link { name: name.clone(), child, got: std.bytes.Bytes.new() })
+        o.starting.push(Link { name: name.clone(), child, got: std.bytes.Bytes.new() })
+        let _ = o.starting[o.starting.len() - 1].ask("initialize", MCP_HELLO)?
+        turns.push(.None)
+    }
+    for turn in turns {
+        if turn is .Some(k) { o.meet(true, k)?; continue }
+        let first = o.starting.try_remove(0)
+        let .Some(next) = move first else { break }
+        let name = next.name.clone()
+        o.links.push(next)
         let met = try o.meet(false, o.links.len() - 1)
         if met is .Err(e) {
             if o.window == 0 || !e.why.contains("did not answer in") { fail Failed { why: e.why.clone() } }
@@ -95,10 +109,13 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
     }
 }
 
-/// Greets a server and asks what it can do.
+priv const MCP_HELLO: str = "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ompulse\",\"version\":\"0.1.0\"}}"
+
+/// Greets a server and asks what it can do. One here was greeted when it was
+/// started, by the first thing that was ever asked of it.
 priv fn Outside.meet(mut o: Outside, far: bool, k: u64) needs { Machine } fails { Failed } {
     let first = if !far && o.window > 0 { o.window } else { 60_000 }
-    let hello = o.request(far, k, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ompulse\",\"version\":\"0.1.0\"}}", first)?
+    let hello = if far { o.request(far, k, "initialize", MCP_HELLO, first)? } else { o.links[k].hear(1, first, false)? }
     if far { o.sites[k].tell("notifications/initialized")? } else { o.links[k].send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")? }
     let whose = if far { o.sites[k].name.clone() } else { o.links[k].name.clone() }
     let from: str = "{}"
@@ -251,11 +268,21 @@ priv fn Link.send(mut l: Link, line: str) needs { Machine } fails { Failed } {
     try { l.child.write_all(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "MCP server ${l.name} has stopped: ${kind.message()}" } }
 }
 
+/// Asks without waiting; gives the number that the answer will have.
+priv fn Link.ask(mut l: Link, method: str, params: str) -> u64 needs { Machine } fails { Failed } {
+    l.sent += 1
+    l.send("{\"jsonrpc\":\"2.0\",\"id\":${l.sent},\"method\":\"$method\",\"params\":$params}")?
+    l.sent
+}
+
 /// Asks, and waits for the answer to just that. Gives back its `result`.
 priv fn Link.request(mut l: Link, method: str, params: str, ms: u64, local: bool) -> str needs { Machine } fails { Failed } {
-    l.sent += 1
-    let id = l.sent
-    l.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")?
+    let id = l.ask(method, params)?
+    l.hear(id, ms, local)?
+}
+
+/// Waits for the answer with this number.
+priv fn Link.hear(mut l: Link, id: u64, ms: u64, local: bool) -> str needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + ms.to_i64() * 1_000_000
     let err = std.bytes.Bytes.new()
     while true {
@@ -321,7 +348,7 @@ priv fn Outside.warm_files(mut o: Outside, s: Shop) needs { Machine } {
 }
 
 /// Whether files go through helpers that stay, and not a command each.
-priv fn helpers_here() -> bool needs { Machine } { std.os.target() is .MacOs && !guarded_files() }
+pub fn helpers_here() -> bool needs { Machine } { std.os.target() is .MacOs && !guarded_files() }
 
 priv fn one_for_node(path: str) -> bool needs { Machine } { (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")) && helpers_here() }
 
@@ -368,11 +395,12 @@ priv fn LocalWorker.ready_local(mut worker: LocalWorker, s: Shop, words: [str]) 
 priv fn LocalWorker.exchange_local(mut worker: LocalWorker, s: Shop, words: [str], op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
     if !worker.ready_local(s, words) { return .None }
     let params = std.json.encode(FileArgs { path: path.clone(), content: content.clone() })
-    let response = try worker.children[0].request(op, params, if op == "syntax" { 20_000 } else { 30_000 }, true)
+    let response = try worker.children[0].request(op, params, if op == "syntax" { 20_000 } else if op == "search" { 60_000 } else { 30_000 }, true)
     if response is .Err(e) {
         worker.disconnect_local()
         // An interrupted write may already have reached disk. Never replay it.
-        if op == "read" && !Halt.asked() { return .None }
+        // A search that took too long is not begun again either.
+        if op != "write" && !(op == "search" && e.why.contains("did not answer")) && !Halt.asked() { return .None }
         fail Failed { why: e.why.clone() }
     }
     let result = std.json.Value.parse(response?) ?? fail Failed { why: "invalid response from local worker" }

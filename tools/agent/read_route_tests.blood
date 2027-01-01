@@ -1,0 +1,11 @@
+namespace agent
+
+test "only an ordinary file with a line selector is read the short way" {
+    assert plain_selection("src/f.rs:50-100") is .Some(a) && a == "src/f.rs"
+    assert plain_selection("f.rs:raw") is .Some(b) && b == "f.rs"
+    assert plain_selection("f.rs:5+3:raw") is .Some(c) && c == "f.rs"
+    // Nothing to take off, several paths, conflicts, or a kind with its own reader.
+    for no in ["f.rs", "f.rs:conflicts", "a.rs:1-2;b.rs", "a.rs;b.rs:3", "data.db:table", "a.zip:inner", "x.pdf:1-5", "pic.png:1", "lib.so:1", "https://example.com:443", "local://x.rs:1-2"] {
+        assert plain_selection(no) is .None
+    }
+}

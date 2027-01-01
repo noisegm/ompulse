@@ -1,0 +1,13 @@
+namespace agent
+
+test "of the names without an ending only the usual text files go the short way" {
+    assert plain_candidate("Makefile")
+    assert plain_candidate("a.d/Dockerfile")
+    for no in ["src", "bin/tool", "a.out", "Makefile.d/x"] { assert !plain_candidate(no) }
+    assert plain_selection("sub/LICENSE:1-5") is .Some(f) && f == "sub/LICENSE"
+    assert !program_start("")
+    assert !program_start("all:\n\tmake\n")
+    assert program_start("MZ\u{90}") && program_start("\u{7f}ELF")
+    // Mach-O, as the reader hands it on with the bytes it cannot keep replaced.
+    assert program_start("\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{c}")
+}

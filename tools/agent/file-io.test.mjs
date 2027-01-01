@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { shop } from "./shop-bench.mjs";
@@ -90,4 +90,65 @@ test("overwriting a regular file retains executable mode and hard links", async 
     assert.equal(s.get("alias"), content);
     assert.equal(statSync(target).mode & 0o777, 0o751);
   }
+});
+
+test("searches, lists and looks into folders as the system programs did", async (t) => {
+  const s = shop(t, ["--tools=read,code_grep,glob"]);
+  mkdirSync(join(s.src, "out/deep"), { recursive: true });
+  s.put(".gitignore", "out/\n");
+  s.put("out/b.txt", "one\nNeedle two\n");
+  s.put("out/deep/a.txt", "needle three\n");
+  s.put("odd name:1.txt", "needle four\n");
+  const grep = (args) => s.call("code_grep", { gitignore: false, ...args });
+  const all = (await grep({ pattern: "needle", case: false })).text;
+  for (const line of ["out/b.txt:2:Needle two", "out/deep/a.txt:1:needle three"]) assert.ok(all.includes(line), all);
+  assert.ok(!(await grep({ pattern: "needle" })).text.includes("Needle two"));
+  assert.match((await grep({ pattern: "absent", path: "out" })).text, /No matches/);
+  assert.match((await grep({ pattern: "x", path: "nowhere" })).text, /Path not found: nowhere/);
+  assert.match((await grep({ pattern: "foo(", regex: true })).text, /not a valid pattern/);
+  const listed = (await s.call("glob", { pattern: "out/**", gitignore: false })).text;
+  for (const name of ["b.txt", "a.txt"]) assert.ok(listed.includes(name), listed);
+  assert.match((await s.call("read", { path: "out" })).text, /^b\.txt\t15B\ndeep\/\t\d+B\n$/);
+  assert.match((await s.call("read", { path: "odd name:1.txt" })).text, /needle four/);
+  assert.match((await s.call("read", { path: "nowhere.txt" })).text, /nowhere\.txt/);
+  s.put("out/long.txt", `${"needle\n".repeat(3000)}last needle\n`);
+  assert.match((await grep({ pattern: "needle", path: "out/long.txt:3001-3001" })).text, /last needle/);
+  s.put(".env", "needle=1\n");
+  assert.equal((await grep({ pattern: "needle", path: ".env" })).bad, true);
+});
+
+test("the confined worker answers these itself", { skip: process.platform !== "darwin" }, async (t) => {
+  const s = shop(t, ["--tools=read,code_grep,glob"]);
+  mkdirSync(join(s.src, "sub"));
+  s.put("sub/a.txt", "needle\n");
+  await s.call("read", { path: "sub/a.txt" });
+  const id = execFileSync("/usr/bin/pgrep", ["-P", String(s.child.pid), "-f", "internal-file-io"], { encoding: "utf8" }).trim();
+  for (const [tool, args, says] of [
+    ["read", { path: "sub" }, /a\.txt/],
+    ["read", { path: "sub/a.txt:1-1" }, /needle/],
+    ["code_grep", { pattern: "needle", path: "sub", gitignore: false }, /needle/],
+    ["glob", { pattern: "sub/*", gitignore: false }, /a\.txt/],
+  ]) {
+    // While the worker stands still there is no answer: nobody else gives it.
+    process.kill(Number(id), "SIGSTOP");
+    const answer = s.call(tool, args);
+    const early = await Promise.race([answer.then(() => true), new Promise((r) => setTimeout(r, 400, false))]);
+    process.kill(Number(id), "SIGCONT");
+    assert.equal(early, false, tool);
+    assert.match((await answer).text, says);
+  }
+});
+
+test("an edit says what it may not change", async (t) => {
+  const s = shop(t, ["--tools=read,edit"]);
+  s.put("a.txt", "one\r\ntwo\n");
+  const edit = (path, old_string = "two", new_string = "three") => s.call("edit", { path, old_string, new_string });
+  assert.equal((await edit("a.txt")).bad, false);
+  assert.equal(s.get("a.txt"), "one\r\nthree\n");
+  assert.match((await edit("none.txt")).text, /No such file or directory/);
+  assert.match((await edit("/dev/null")).text, /Cannot edit '\/dev\/null': it is a character device/);
+  symlinkSync("a.txt", join(s.src, "link"));
+  assert.equal((await edit("link", "three", "four")).bad, false);
+  assert.equal(s.get("a.txt"), "one\r\nfour\n");
+  assert.ok(lstatSync(join(s.src, "link")).isSymbolicLink());
 });

@@ -54,7 +54,7 @@ priv fn Shop.repair_broke(s: Shop, path: str, before: str) -> Option<str> needs 
 pub fn Shop.repair_parse(s: Shop, path: str, before: str, mut far: Outside) -> str needs { Machine } {
     if !knob_on(s.root, "edit", "autoRepair.enabled", false) || before.is_empty() { return "" }
     let wrong = s.repair_broke(path, before) ?? return ""
-    let broken = match (try s.text_of(path)) { .Ok(t) => t.clone(), .Err(_) => return "" }
+    let broken = match (try s.text_in(path, mut far)) { .Ok(t) => t.clone(), .Err(_) => return "" }
     let asked = "An edit broke the syntax of this file: $wrong\nMend only what is broken, keeping what the edit meant to do."
     let mended = try s.magic_draft(s.repair_smol(), path, broken, asked)
     let why = match mended {

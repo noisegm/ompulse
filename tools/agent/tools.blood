@@ -116,7 +116,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
             let a = given<Search>(name, input)?
             s.index(["search", "--json", "--limit", "${std.num.clamp(a.limit, 1, 50)}", "--", a.query])?
         },
-        "code_grep" => s.grep(input)?,
+        "code_grep" => s.grep(input, mut far)?,
         "scratchpad" => "noted",
         "papercut" => {
             let a = given<Papercut>(name, input)?
@@ -129,7 +129,7 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
         "eval" => s.tool_eval(input, mut far)?,
         "task" if s.helpers.most > 0 => s.tool_task(input)?,
         _ => {
-            if s.more(name, input)? is .Some(text) { return text.clone() }
+            if s.more(name, input, mut far)? is .Some(text) { return text.clone() }
             s.shown(far.call(name, input)? ?? fail Failed { why: "there is no tool $name" }, SHOWN)?
         },
     }
@@ -140,6 +140,12 @@ priv fn Shop.perform(s: Shop, name: str, input: str, mut far: Outside) -> str ne
 /// This command opens data and must never be classified as a metadata probe.
 pub fn Shop.regular_text(s: Shop, path: str, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
     if far.file_request(s, "read", path, "")? is .Some(text) { return .Some(text.clone()) }
+    s.regular_cat(path)?
+}
+
+/// The text of an ordinary file, from one confined command that checks what it
+/// is and reads it; none where it is something else, or not there.
+pub fn Shop.regular_cat(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
     let script = r#"[ -f "$1" ] || exit 66
 exec /bin/cat -- "$1""#
     let got = s.run(["/bin/bash", "-c", script, "read", path.clone()], 30)?
@@ -156,6 +162,20 @@ pub fn Shop.text_of(s: Shop, path: str) -> str needs { Machine } fails { Failed 
     let ran = s.run(["/bin/cat", "--", s.local_path(path)], 30)?
     if ran.code != 0 { fail Failed { why: std.text.trim(ran.text) } }
     ran.text
+}
+
+/// `text_of` through the file worker, where it serves.
+pub fn Shop.text_in(s: Shop, path: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    if far.file_request(s, "read", s.local_path(path), "")? is .Some(text) { return text.clone() }
+    s.text_of(path)?
+}
+
+/// What `test` says of a path: `-e` that it is there, `-f` a file, `-d` a folder.
+pub fn Shop.tests(s: Shop, flag: str, path: str, mut far: Outside) -> bool needs { Machine } fails { Failed } {
+    if far.file_request(s, "kind", path, "")? is .Some(kind) {
+        return match flag { "-f" => kind == "file", "-d" => kind == "folder", _ => kind != "nothing" }
+    }
+    s.run(["/bin/test", flag.clone(), path.clone()], 10)?.code == 0
 }
 
 pub fn Shop.put(s: Shop, path: str, text: str) needs { Machine } fails { Failed } {

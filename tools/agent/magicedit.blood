@@ -157,11 +157,11 @@ pub fn Shop.magic_edit(s: Shop, input: str, mut far: Outside) -> str needs { Mac
     let changed: u64 = 0
     for (path, wanted) in magic_sections(input)? {
         let went = try {
-            let before = s.editable(path)?
+            let before = s.editable(path, mut far)?
             // The person may have changed it while the other model wrote.
             let after = s.magic_draft(knob_word(s.root, "edit", "magic.model", ""), path, before, wanted)?
             if after == before { fail Failed { why: "nothing would change" } }
-            if s.editable(path)? != before { fail Failed { why: "the file changed meanwhile; read it and ask again" } }
+            if s.editable(path, mut far)? != before { fail Failed { why: "the file changed meanwhile; read it and ask again" } }
             let faults = s.changed_file(path, before, after, mut far)?
             "[$path] changed\n${magic_diff(before, after)}$faults"
         }

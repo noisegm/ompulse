@@ -58,7 +58,7 @@ pub fn Shop.lsp_more(s: Shop, input: str, mut o: Outside) -> Option<str> needs {
             .Some(s.spilled(std.text.trim(ran.text))?)
         },
         "diagnostics" if a.path.contains("*") || a.path.contains("?") || a.path.contains("{") => {
-            let files = s.tool_files(a.path, "file", false, true)?
+            let files = s.tool_files(a.path, mut o, "file", false, true)?
             if files.is_empty() { fail Failed { why: "no files fit ${a.path}" } }
             let out: str = ""
             let n = std.num.min(files.len(), 20)
