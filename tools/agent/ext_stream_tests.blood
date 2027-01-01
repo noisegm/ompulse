@@ -67,7 +67,8 @@ test "what a module answers to the pieces is taken in, however many there are" {
         defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
         provide { Addons.Held(host) } {
             hears(desk, "\"message_update\"")?
-            assert Addons.start(hosted_by("exec /usr/bin/awk '{ print \"{\\\"alive\\\":\\\"x.js\\\"}\"; if (/the end/) print \"{\\\"do\\\":\\\"later\\\",\\\"what\\\":\\\"abort\\\"}\"; print \"{\\\"done\\\":0}\"; fflush() }'", "")).is_empty()
+            // Not awk: Debian's reads on until it has 4 kB before it answers.
+            assert Addons.start(hosted_by("exec /usr/bin/perl -ne 'BEGIN { $$| = 1 } print \"{\\\"alive\\\":\\\"x.js\\\"}\\n\"; print \"{\\\"do\\\":\\\"later\\\",\\\"what\\\":\\\"abort\\\"}\\n\" if /the end/; print \"{\\\"done\\\":0}\\n\"'", "")).is_empty()
             let long = std.text.repeat("x", 4_000)
             let v = docked()
             let from = std.sys.Clock.wall().ns
