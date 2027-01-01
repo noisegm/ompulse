@@ -17,11 +17,11 @@ __attribute__((noinline)) int gate(const char *s) { return secret_check(s) + 1; 
 int main(int argc, char **argv) { printf("%d\\n", gate(argc > 1 ? argv[1] : "")); return 0; }
 `;
 
-/** A Mac puts `_` before the names of C and calls with `bl`; read here as Linux has it. */
-const plain = (text) =>
-  process.platform === "darwin"
-    ? text.replace(/(?<!\w)_(?=[a-z])/gu, "").replaceAll("\tbl\t", "\tcall\t")
-    : text;
+/** A Mac puts `_` before the names of C, and arm64 calls with `bl`; read here as x86 Linux has it. */
+const plain = (text) => {
+  const named = process.platform === "darwin" ? text.replace(/(?<!\w)_(?=[a-z])/gu, "") : text;
+  return process.arch === "arm64" ? named.replace(/(?<=\s)bl(?=\s)/gu, "call") : named;
+};
 
 function built(s) {
   writeFileSync(join(s.src, "p.c"), PROGRAM);
