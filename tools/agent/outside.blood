@@ -30,6 +30,9 @@ pub fn Outside.none() -> Outside { Outside { late: [], spaces: [], window: 0, ne
 pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
     let out = Outside.none()
     s.warm_languages(mut out)
+    // They start while the model thinks, not when a file is asked for.
+    if s.may_use("read") { out.warm_files(s) }
+    if std.sys.Fs.exists(std.path.join(s.root, "package.json")) ?? false { out.warm_parser(s) }
     if s.looking || s.servers.is_empty() { return out }
     let went = try out.start_all(s)
     if went is .Err(e) { let why = e.why.clone(); out.close(); fail Failed { why } }
@@ -305,16 +308,39 @@ priv fn LocalWorker.stop_worker(move worker: LocalWorker) needs { std.sys.Proces
 }
 
 pub fn Outside.file_request(mut o: Outside, s: Shop, op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
-    if !(std.os.target() is .MacOs) || guarded_files() || content.len() > FILE_IO_LIMIT || path.len() > 4096 { return .None }
+    if !helpers_here() || content.len() > FILE_IO_LIMIT || path.len() > 4096 { return .None }
     if op == "write" && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
     let me = std.sys.Process.self_path() ?? return .None
     o.files.exchange_local(s, [me, "--internal-file-io"], op, path, content)?
 }
 
+priv fn Outside.warm_files(mut o: Outside, s: Shop) needs { Machine } {
+    if !helpers_here() { return }
+    let me = std.sys.Process.self_path() ?? return
+    let _ = o.files.ready_local(s, [me, "--internal-file-io"])
+}
+
+/// Whether files go through helpers that stay, and not a command each.
+priv fn helpers_here() -> bool needs { Machine } { std.os.target() is .MacOs && !guarded_files() }
+
+priv fn one_for_node(path: str) -> bool needs { Machine } { (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")) && helpers_here() }
+
+priv fn node_parser() -> Option<Vec<str>> needs { Machine } {
+    let node = std.sys.which("node", .BinaryOnly) ?? return .None
+    .Some([node, "--no-warnings", "--experimental-vm-modules", "-e", JS_PARSE.clone()])
+}
+
+/// A script that was read is often written next: its parser starts meanwhile.
+pub fn Outside.warm_checks(mut o: Outside, s: Shop, path: str) needs { Machine } { if one_for_node(path) { o.warm_parser(s) } }
+
+priv fn Outside.warm_parser(mut o: Outside, s: Shop) needs { Machine } {
+    if !helpers_here() || s.looking || !o.syntax.children.is_empty() || !s.may_use("write") { return }
+    if node_parser() is .Some(cmd) { let _ = o.syntax.ready_local(s, cmd) }
+}
+
 pub fn Outside.write_checks(mut o: Outside, s: Shop, path: str) -> str needs { Machine } {
-    if (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")) && std.os.target() is .MacOs && !guarded_files() {
-        if std.sys.which("node", .BinaryOnly) is .Some(node) {
-            let cmd = [node.clone(), "--no-warnings", "--experimental-vm-modules", "-e", JS_PARSE.clone()]
+    if one_for_node(path) {
+        if node_parser() is .Some(cmd) {
             let result = try o.syntax.exchange_local(s, cmd, "syntax", path, "")
             if result is .Ok(.Some("valid")) { return "" }
         }
@@ -323,7 +349,8 @@ pub fn Outside.write_checks(mut o: Outside, s: Shop, path: str) -> str needs { M
     s.faults(path)
 }
 
-priv fn LocalWorker.exchange_local(mut worker: LocalWorker, s: Shop, words: [str], op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
+/// Starts the worker unless one runs under the limits of now.
+priv fn LocalWorker.ready_local(mut worker: LocalWorker, s: Shop, words: [str]) -> bool needs { Machine } {
     let policy = ""
     let cmd = s.confined_command(words, false, true, mut policy)
     if !worker.children.is_empty() && policy != worker.policy { worker.disconnect_local() }
@@ -331,10 +358,15 @@ priv fn LocalWorker.exchange_local(mut worker: LocalWorker, s: Shop, words: [str
         let born = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
         match move born {
             .Ok(child) => worker.children.push(Link { name: "local worker", child, got: std.bytes.Bytes.new() }),
-            .Err(_) => return .None,
+            .Err(_) => return false,
         }
         worker.policy = policy
     }
+    true
+}
+
+priv fn LocalWorker.exchange_local(mut worker: LocalWorker, s: Shop, words: [str], op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
+    if !worker.ready_local(s, words) { return .None }
     let params = std.json.encode(FileArgs { path: path.clone(), content: content.clone() })
     let response = try worker.children[0].request(op, params, if op == "syntax" { 20_000 } else { 30_000 }, true)
     if response is .Err(e) {
