@@ -37,7 +37,7 @@ test("ompulse help uses the installed command name", () => {
 /** A folder with a project in it, and places of our own for everything else. */
 function lab(t) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   for (const d of ["src", "tmp"]) mkdirSync(join(root, d));
   writeFileSync(join(root, "src/greet.txt"), "hello\n");
   const env = {
