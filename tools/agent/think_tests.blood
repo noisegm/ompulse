@@ -50,3 +50,50 @@ test "a shorter form of a talk keeps calls with their answers, and the newest pa
     let few = condensed(all, 1_000)
     assert few.len() == 3 && few[0] == all[0] && few[2] == all[4]
 }
+
+priv fn read_call(ids: [str], path: str) -> str {
+    let calls = ["{\"id\":\"$id\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":${std.json.encode("{\"path\":${std.json.encode(path)}}")}}}" for id in ids]
+    "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[${std.text.join(calls, ",")}]}"
+}
+
+priv fn read_gave(id: str, size: u64) -> str { "{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"${std.text.repeat("x", size)}\"}" }
+
+test "a result near the end finds its call, however far back that is" {
+    // The calls stand further from the end than anything that is changed.
+    let talk: Vec<str> = ["{\"role\":\"user\",\"content\":\"look\"}", read_call(["c1", "c2"], "a.txt"), read_gave("c1", 10_000), read_gave("c2", 25_000)]
+    Compacting {}.prune(mut talk)
+    assert talk[2].contains("Superseded by a later read") && talk[3] == read_gave("c2", 25_000)
+}
+
+test "a number that a model uses in every round means the nearest call" {
+    let talk: Vec<str> = [read_call(["c"], "b.txt"), read_gave("c", 500), read_call(["c"], "a.txt"), read_gave("c", 500), read_call(["c"], "a.txt"), read_gave("c", 500), read_gave("gone", 500)]
+    let before = talk.clone()
+    Compacting {}.prune(mut talk)
+    assert talk[3].contains("Superseded by a later read")
+    talk[3] = before[3].clone()
+    assert talk == before
+}
+
+test "a call is found whatever signs its number has" {
+    let odd: str = r#"a\"b"#
+    let talk: Vec<str> = [read_call([odd.clone()], "a.txt"), read_gave(odd, 500), read_call(["c"], "a.txt"), read_gave("c", 500)]
+    Compacting {}.prune(mut talk)
+    assert talk[1].contains("Superseded by a later read") && talk[3] == read_gave("c", 500)
+}
+
+test "a prompt in pictures is drawn again when its words or its shape changed" {
+    provide { std.sys.Host } {
+        let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+        defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+        let cases = [("be brief", "6x10"), ("be brief", "6x10"), ("be brief", "8x13"), ("be brie", "8x13"), ("be kind", "8x13"), ("be kind be brief", "8x13"), ("be kind", "8x13")]
+        let fresh: Vec<str> = []
+        provide { Addons.Nobody } { for c in cases { fresh.push(prompt_pictures(c.0, c.1)) } }
+        provide { Addons.Held(host) } {
+            for k in 0..cases.len() { assert prompt_pictures(cases[k].0, cases[k].1) == fresh[k] }
+            // The second time nothing is drawn: what was kept is given.
+            Addons.note("drawn prompt", "4 7\n8x13\nbe kind\nkept")
+            assert prompt_pictures("be kind", "8x13") == "kept"
+            assert prompt_pictures("be kind", "6x10") != "kept"
+        }
+    }
+}

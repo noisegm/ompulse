@@ -659,8 +659,10 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 if t.broke && !v.trouble.is_empty() && (v.events.is_empty() || v.events[v.events.len() - 1].kind != "error") {
                     v.events.push(OmpEventBlock { kind: "error", state: "error", text: if Halt.asked() { "Stopped" } else { "Model request failed" } })
                 }
+                let sent = v.event_base
+                omp_drop_pictures(mut v.events, sent, OMP_PICTURES)
                 line.events = std.mem.replace(mut v.events, Vec.new<OmpEventBlock>())
-                line.event_base = v.event_base
+                line.event_base = sent
                 line.dock_seq = v.dock_seq
                 v.dock_seq = 0
                 v.local_dock = false

@@ -193,7 +193,7 @@ priv fn start_linked(set: Settings, message: str, me: str) -> str needs { Machin
 pub fn Mind.outgoing(m: Mind, c: Choice, messages: [str]) -> (Vec<str>, bool) needs { Machine } {
     // Whatever went by the other checks does not leave as it is.
     let veil = veil_of(".")
-    let all: Vec<str> = [veil.hide(x) for x in messages]
+    let all: Vec<str> = veil.hide_all(messages)
     let media = false
     for x in all {
         if x.contains("\"type\":\"image_url\"") || x.contains("\"url\":\"data:") { media = true; break }

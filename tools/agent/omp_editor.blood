@@ -97,6 +97,28 @@ fn omp_committed(events: Vec<OmpEventBlock>, base: u64) -> u64 {
     i
 }
 
+/// The most bytes of pictures that are kept to draw the dock anew.
+const OMP_PICTURES: u64 = 16_777_216
+
+/// Lets go of the oldest pictures past `most` bytes, and says so in their place.
+/// Only of the blocks before `sent`: the terminal has those and is not given
+/// them again while the dock is open.
+fn omp_drop_pictures(mut events: Vec<OmpEventBlock>, sent: u64, most: u64) {
+    let held: u64 = 0
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        let count = events[i].images.len()
+        for k in 0..count { held += events[i].images[k].len() }
+        if count == 0 || held <= most || i >= sent { continue }
+        for _ in 0..count {
+            if !events[i].text.is_empty() { events[i].text.push("\n") }
+            events[i].text.push("[a picture]")
+        }
+        events[i].images = []
+    }
+}
+
 fn View.publish_events(mut v: View, start_turn: bool = false) needs { Machine, std.sys.Stdio } fails { Failed } {
     if v.dock_seq == 0 {
         if !start_turn { return }
