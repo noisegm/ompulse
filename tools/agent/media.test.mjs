@@ -1,6 +1,7 @@
 // Local generated recordings exercise the same read tool that the model calls.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { shop } from "./shop-bench.mjs";
@@ -9,12 +10,16 @@ const installed = ["ffmpeg", "ffprobe"].every(
   (bin) => spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0,
 );
 
-function fixture(t, name, source, codec) {
-  const s = shop(t);
+function record(s, name, source, codec) {
   execFileSync("ffmpeg", [
     "-nostdin", "-v", "error", "-f", "lavfi", "-i", source,
     ...codec, join(s.src, name),
   ]);
+}
+
+function fixture(t, name, source, codec) {
+  const s = shop(t);
+  record(s, name, source, codec);
   return async (selector, failure = false) => {
     const path = name + selector;
     const result = await s.raw("tools/call", { name: "read", arguments: { path } });
@@ -55,4 +60,44 @@ test("read clips an AIFF waveform with integer, clock and unit endpoints", { ski
   assert.notDeepEqual(clip, await read(""));
   await read(":1-0", true);
   await read(":f5", true);
+});
+
+test("transcript clips audio or video inside the read sandbox and removes the WAV", { skip: !installed }, async (t) => {
+  const transcribe = [
+    'test "$AGENT_INSIDE" = 1 && test "$LANGUAGE" = en || exit 2',
+    'ffprobe -v error -show_entries stream=sample_rate,channels,duration -of csv=p=0 "$FILE" || exit 3',
+    'echo "offset=$OFFSET"',
+  ].join("\n");
+  const s = shop(t, [], { AGENT_OVERLAY: JSON.stringify({ voice: { transcribe, language: "en" } }) });
+  record(s, "talk.wav", "sine=frequency=440:duration=2", ["-c:a", "pcm_s16le"]);
+  record(s, "talk.mp4", "sine=frequency=440:duration=2", [
+    "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=10:duration=2", "-c:v", "mpeg4", "-c:a", "aac",
+  ]);
+  for (const path of ["talk.wav:transcript", "talk.wav:0:00.5-1.5s:transcript", "talk.mp4:0.5-1.5:transcript"]) {
+    const { bad, text } = await s.call("read", { path });
+    assert.equal(bad, false, text);
+    const whole = path === "talk.wav:transcript";
+    assert.match(text, whole ? /16000,1,2\.000000/ : /16000,1,1\.000000/);
+    assert.ok(text.endsWith(whole ? "offset=0" : "offset=0.500000"), text);
+  }
+  for (const path of ["talk.wav:1-1:transcript", "talk.mp4:f5:transcript", "talk.wav:3-4:transcript"]) {
+    const { bad, text } = await s.call("read", { path });
+    assert.equal(bad, true, text);
+    assert.match(text, /ascending clip|no audio/);
+  }
+  assert.ok(!readdirSync(join(s.root, "desk/tmp")).some((n) => n.endsWith(".wav")));
+});
+
+test("silent media never calls a transcriber and project settings cannot supply one", { skip: !installed }, async (t) => {
+  const s = shop(t);
+  record(s, "quiet.wav", "anullsrc=r=16000:cl=mono:d=1", ["-c:a", "pcm_s16le"]);
+  record(s, "tone.wav", "sine=frequency=440:duration=1", ["-c:a", "pcm_s16le"]);
+  const quiet = await s.call("read", { path: "quiet.wav:transcript" });
+  assert.equal(quiet.bad, false, quiet.text);
+  assert.equal(quiet.text, "The audio of quiet.wav is silent, so there is nothing to transcribe.");
+  mkdirSync(join(s.src, ".agent"), { recursive: true });
+  s.put(".agent/config.json", JSON.stringify({ voice: { transcribe: "echo untrusted" } }));
+  const tone = await s.call("read", { path: "tone.wav:transcript" });
+  assert.equal(tone.bad, true, tone.text);
+  assert.match(tone.text, /voice\.transcribe/);
 });

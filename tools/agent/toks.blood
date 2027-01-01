@@ -293,6 +293,30 @@ priv fn ranks_of(text: str) -> std.Map<str, u64> {
     out
 }
 
+/// RPC counts each prompt and tool fragment independently. Reuse the
+/// vocabulary installed by toks when available. Never download one here.
+pub struct ContextCounter { priv ranks: std.Map<str, u64>, priv newer: bool }
+
+pub fn context_counter(model: str) -> ContextCounter needs { std.sys.Fs, std.sys.Env } {
+    let bare = std.text.lower(std.path.file_name(model) ?? model.clone())
+    let newer = !(bare.starts_with("gpt-3.5") || bare == "gpt-4" || bare.starts_with("gpt-4-"))
+    let file = vocab_file(if newer { "o200k_base" } else { "cl100k_base" })
+    ContextCounter { ranks: ranks_of(std.sys.Fs.read_text(file) ?? ""), newer }
+}
+
+pub fn ContextCounter.tokens(c: ContextCounter, text: str) -> u64 {
+    if c.ranks.len() == 0 { return (text.len() + 3) / 4 }
+    count_with(c.ranks, text, glyphs(text), c.newer)
+}
+
+test "context tokens round per fragment and reuse installed merges" {
+    let fallback = ContextCounter { ranks: std.Map.new(), newer: true }
+    assert fallback.tokens("a") + fallback.tokens("b") == 2
+    assert fallback.tokens("🩸a") == 2
+    let bpe = ContextCounter { ranks: ranks_of("YWI= 123"), newer: true }
+    assert bpe.tokens("abc") == 2
+}
+
 @derive(std.Json)
 priv struct ToksSource { kind: str, path: str = "" }
 @derive(std.Json)

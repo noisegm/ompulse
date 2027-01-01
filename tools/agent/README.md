@@ -1684,10 +1684,14 @@ Where it differs from omp, because this agent works differently:
 - `steer` goes in while a tool runs; with no tool left it starts the next turn.
 - Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
   not omp's.
-- `get_context_breakdown` estimates the initial prompt and tool definitions at
-  four bytes per token. After a request it distributes the last reported usage
-  across omp's ten categories by length. The startup estimate is display-only
-  and can differ from a model tokenizer. Engines that keep the talk themselves refuse it.
+- `get_context_breakdown` counts the initial prompt and each visible tool's name,
+  description and parameter schema separately. It uses a local `o200k_base`
+  vocabulary from `ompulse toks` (`cl100k_base` for GPT-3.5 and older GPT-4)
+  or rounds up each fragment at four bytes per token when that file is absent.
+  After a request it divides the reported usage across ten categories by
+  estimated tokens. The initial estimate only affects the display. The original
+  agent's prompts, tools and model tokenizers can differ. Engines that keep
+  the talk themselves refuse the request.
 - `set_subagent_subscription` with `progress` also sends `subagent_progress`, and
   with `events` each finished message of a helper as a `subagent_event` of type
   `message_end`; what a helper is still writing is not sent.

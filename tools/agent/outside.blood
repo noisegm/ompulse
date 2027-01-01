@@ -12,7 +12,7 @@ priv struct Link { name: str, child: std.sys.IoChild, got: std.bytes.Bytes, sent
 priv struct Reach { name: str, far: bool, link: u64, real: str, about: str, schema: str }
 
 /// Tools of other programs (Model Context Protocol), for as long as one turn.
-pub struct Outside { priv late: Vec<str>, priv spaces: Vec<str>, priv window: u64, priv news: bool, priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
+pub struct Outside { priv files: LocalWorker = LocalWorker {}, priv syntax: LocalWorker = LocalWorker {}, priv late: Vec<str>, priv spaces: Vec<str>, priv window: u64, priv news: bool, priv links: Vec<Link>, priv sites: Vec<Site>, priv reach: Vec<Reach>, pub peers: Vec<Peer>, pub bug: Bug }
 
 @derive(std.Json)
 priv struct OutsideTool { name: str, description: str = "", inputSchema: std.json.Value = .Null }
@@ -37,7 +37,9 @@ pub fn Shop.outside(s: Shop) -> Outside needs { Machine } fails { Failed } {
 }
 
 pub fn Outside.close(move o: Outside) needs { Machine } {
-    let Outside { links, peers, .. } = move o
+    let Outside { links, peers, files, syntax, .. } = move o
+    files.stop_worker()
+    syntax.stop_worker()
     for p in move peers { p.end() }
     for l in move links { let Link { child, .. } = move l; child.abort() }
 }
@@ -239,7 +241,7 @@ pub fn Outside.call(mut o: Outside, name: str, input: str) -> Option<str> needs 
 }
 
 priv fn Outside.request(mut o: Outside, far: bool, k: u64, method: str, params: str, ms: u64) -> str needs { Machine } fails { Failed } {
-    if far { o.sites[k].request(method, params, (ms + 999) / 1_000)? } else { o.links[k].request(method, params, ms)? }
+    if far { o.sites[k].request(method, params, (ms + 999) / 1_000)? } else { o.links[k].request(method, params, ms, false)? }
 }
 
 priv fn Link.send(mut l: Link, line: str) needs { Machine } fails { Failed } {
@@ -247,7 +249,7 @@ priv fn Link.send(mut l: Link, line: str) needs { Machine } fails { Failed } {
 }
 
 /// Asks, and waits for the answer to just that. Gives back its `result`.
-priv fn Link.request(mut l: Link, method: str, params: str, ms: u64) -> str needs { Machine } fails { Failed } {
+priv fn Link.request(mut l: Link, method: str, params: str, ms: u64, local: bool) -> str needs { Machine } fails { Failed } {
     l.sent += 1
     let id = l.sent
     l.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")?
@@ -278,6 +280,9 @@ priv fn Link.request(mut l: Link, method: str, params: str, ms: u64) -> str need
         if Halt.asked() { fail Failed { why: "stopped by the person" } }
         if std.sys.Clock.wall().ns > until { fail Failed { why: "MCP server ${l.name} did not answer in ${ms.to_f64() / 1_000.0} seconds" } }
         let n = try l.child.read_stdout_within(mut l.got, 100_000_000)
+        // Local helpers reply on stdout. Drain stderr on a stall or exit,
+        // without waiting a millisecond on every successful pipe read.
+        if local && n is .Ok(count) && count > 0 { continue }
         let _ = try l.child.read_stderr_within(mut err, 1_000_000)
         if n is .Ok(some) && some > 0 { continue }
         let done = try l.child.try_wait()
@@ -286,3 +291,89 @@ priv fn Link.request(mut l: Link, method: str, params: str, ms: u64) -> str need
     }
     ""
 }
+
+/// These pipes never enter the tool list or communicate with MCP servers.
+/// Reuse them only while their complete confinement parameters match.
+priv struct LocalWorker {
+    children: Vec<Link> = []
+    policy: str = ""
+}
+
+priv fn LocalWorker.stop_worker(move worker: LocalWorker) needs { std.sys.Process } {
+    let LocalWorker { children, .. } = move worker
+    for l in move children { let Link { child, .. } = move l; child.abort() }
+}
+
+pub fn Outside.file_request(mut o: Outside, s: Shop, op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
+    if !(std.os.target() is .MacOs) || guarded_files() || content.len() > FILE_IO_LIMIT || path.len() > 4096 { return .None }
+    if op == "write" && s.looking { fail Failed { why: "this is plan mode: nothing may be changed" } }
+    let me = std.sys.Process.self_path() ?? return .None
+    o.files.exchange_local(s, [me, "--internal-file-io"], op, path, content)?
+}
+
+pub fn Outside.write_checks(mut o: Outside, s: Shop, path: str) -> str needs { Machine } {
+    if (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")) && std.os.target() is .MacOs && !guarded_files() {
+        if std.sys.which("node", .BinaryOnly) is .Some(node) {
+            let cmd = [node.clone(), "--no-warnings", "--experimental-vm-modules", "-e", JS_PARSE.clone()]
+            let result = try o.syntax.exchange_local(s, cmd, "syntax", path, "")
+            if result is .Ok(.Some("valid")) { return "" }
+        }
+    }
+    // Diagnose with the original checker on any uncertainty or parser failure.
+    s.faults(path)
+}
+
+priv fn LocalWorker.exchange_local(mut worker: LocalWorker, s: Shop, words: [str], op: str, path: str, content: str) -> Option<str> needs { Machine } fails { Failed } {
+    let policy = ""
+    let cmd = s.confined_command(words, false, true, mut policy)
+    if !worker.children.is_empty() && policy != worker.policy { worker.disconnect_local() }
+    if worker.children.is_empty() {
+        let born = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+        match move born {
+            .Ok(child) => worker.children.push(Link { name: "local worker", child, got: std.bytes.Bytes.new() }),
+            .Err(_) => return .None,
+        }
+        worker.policy = policy
+    }
+    let params = std.json.encode(FileArgs { path: path.clone(), content: content.clone() })
+    let response = try worker.children[0].request(op, params, if op == "syntax" { 20_000 } else { 30_000 }, true)
+    if response is .Err(e) {
+        worker.disconnect_local()
+        // An interrupted write may already have reached disk. Never replay it.
+        if op == "read" && !Halt.asked() { return .None }
+        fail Failed { why: e.why.clone() }
+    }
+    let result = std.json.Value.parse(response?) ?? fail Failed { why: "invalid response from local worker" }
+    if result is .Null { return .None }
+    .Some(result.as_str() ?? fail Failed { why: "invalid local worker result" })
+}
+
+priv fn LocalWorker.disconnect_local(mut worker: LocalWorker) needs { std.sys.Process } {
+    let gone = try worker.children.pop()
+    match move gone { .Ok(Link { child, .. }) => child.abort(), .Err(_) => {} }
+    worker.policy = ""
+}
+
+priv const JS_PARSE: str = r#"
+// Syntax only. Never link, import, or evaluate the file. If the two JS
+// grammars disagree, let node --check determine the package mode and errors.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const readline = require('node:readline');
+function valid(file) {
+  const info = fs.lstatSync(file);
+  if (!info.isFile() || info.size > 262144) return false;
+  const source = fs.readFileSync(file, 'utf8');
+  if (!file.endsWith('.mjs')) {
+    vm.compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname']);
+  }
+  if (!file.endsWith('.cjs')) new vm.SourceTextModule(source);
+  return true;
+}
+readline.createInterface({input: process.stdin}).on('line', line => {
+  const {id, params} = JSON.parse(line);
+  let result = false;
+  try { result = valid(params.path); } catch {}
+  console.log(JSON.stringify({id, result: result ? "valid" : null}));
+});
+"#

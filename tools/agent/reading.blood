@@ -104,13 +104,13 @@ pub fn Shop.special(s: Shop, path: str) -> Option<str> needs { Machine } fails {
 }
 
 /// Each path of a `;` list, with its own selector; one that fails says so.
-priv fn Shop.read_each(s: Shop, a: ReadCall) -> str needs { Machine } fails { Failed } {
+priv fn Shop.read_each(s: Shop, a: ReadCall, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let out: str = ""
     let any = false
     for one in std.text.split(a.path, ";") {
         let path = std.text.trim(one)
         if path.is_empty() { continue }
-        let said: str = match (try s.read_call("{\"path\":${std.json.encode(path)},\"from\":${a.from},\"lines\":${a.lines}}")) {
+        let said: str = match (try s.read_call("{\"path\":${std.json.encode(path)},\"from\":${a.from},\"lines\":${a.lines}}", mut far)) {
             .Ok(t) => { any = true; if t.starts_with(PICTURE) { "[a picture; read it on its own]" } else { t.clone() } },
             .Err(e) => "Failed: ${e.why}",
         }
@@ -150,7 +150,7 @@ priv fn merged_ranges(given_ranges: [(u64, u64)]) -> Vec<(u64, u64)> {
     out
 }
 
-pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.read_call(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<ReadCall>("read", input)?
     if (try std.text.find(a.path, "?q=")) is .Ok(at) && s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 && !a.path.contains("://") {
         return s.asked_about(a.path[0..at].clone(), a.path[at + 3..a.path.len()].clone())?
@@ -159,14 +159,15 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let resolved: str = ""
     // A managed Mac reads the selected text in one confined operation.
     let guarded = guarded_files()
-    if guarded { p = picked(a.path) }
+    let regular: Option<str> = if !guarded && plain_candidate(a.path) { s.regular_text(a.path, mut far)? } else { .None }
+    if regular is .Some(_) || guarded { p = picked(a.path) }
     else if !s.there(a.path)? {
         p = picked(a.path)
         let colon = place(a.path, ":", 0) ?? a.path.len()
         let file = a.path[0..colon].clone()
         let parted = colon < a.path.len() && has_parts(file) && s.there(file)?
-        let far = (place(a.path, "://", 0) ?? a.path.len()) < (place(a.path, ";", 0) ?? a.path.len())
-        if !parted && !far && a.path.contains(";") { return s.read_each(a)? }
+        let remote = (place(a.path, "://", 0) ?? a.path.len()) < (place(a.path, ";", 0) ?? a.path.len())
+        if !parted && !remote && a.path.contains(";") { return s.read_each(a, mut far)? }
         // Media positions include zero and fractional seconds, unlike line numbers.
         if colon < a.path.len() && media_kind(file) != "" && s.there(file)? {
             if s.special(file)? is .Some(kind) { fail Failed { why: "Cannot read '$file': it is $kind, not a regular file or directory." } }
@@ -184,12 +185,12 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
         }
     }
     if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
-    let whole = if guarded { s.text_of(p.path)? } else {
+    let whole = if regular is .Some(data) { data.clone() } else if guarded { s.text_of(p.path)? } else {
         if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
         s.read_any(p.path)?
     }
     if !guarded && whole.starts_with(PICTURE) { return whole }
-    if !guarded && s.is_folder(p.path)? { return "$resolved$whole" }
+    if !guarded && regular is .None && s.is_folder(p.path)? { return "$resolved$whole" }
     if !p.raw {
         for k in 0..std.num.min(whole.len(), 8_000) {
             if whole.byte(k) == 0 { return "$resolved[${p.path} is a binary file; `${p.path}:raw` reads it as text]" }
