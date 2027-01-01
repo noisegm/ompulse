@@ -552,10 +552,18 @@ test("BloodTerminal keeps the first local knowledge turn and unwrapped pinned fo
     );
     assert.deepEqual(completed("thought"), ["Check the greeting."]);
     assert.match(completed("status").at(-1), /tokens in/);
+    // Pieces that come together share a frame, so which beginnings of the reply
+    // are seen depends on time; that it is seen while it is written does not.
+    const begun = updates.flatMap((frame) =>
+      frame.filter((e) => e.kind === "reply" && e.state === "running").map((e) => e.text),
+    );
+    const mine = begun.filter((text) => text && `${reply} response.`.startsWith(text));
+    assert.ok(mine.length > 0, JSON.stringify(begun));
     assert.ok(
-      updates.some((frame) =>
-        frame.some((e) => e.kind === "reply" && e.state === "running" && e.text.startsWith(reply)),
+      begun.every((text) =>
+        ["First response.", "Second response."].some((whole) => whole.startsWith(text)),
       ),
+      JSON.stringify(begun),
     );
     const tool = events.find((e) => e.kind === "tool" && e.state === "done");
     assert.match(tool.title, /greet\.txt/);

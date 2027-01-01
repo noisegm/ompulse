@@ -1,0 +1,87 @@
+namespace agent
+
+// What an RPC host gets while a reply streams in, and how the server waits.
+
+priv fn served() -> Rpc {
+    Rpc { me: "", args: [], ui: "rpc", headless: true, input: std.bytes.Bytes.new(), heard: std.bytes.Bytes.new(), ready: true }
+}
+
+priv fn replied(mut r: Rpc) -> Vec<std.json.Value> needs { Machine, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError } {
+    std.sys.Stdio.Capture.clear_stdout()
+    for piece in ["say \"", "héllo\"\n"] { r.delta("text", piece)? }
+    r.end_reply("stop")?
+    [std.json.Value.parse(l) ?? std.json.Value.Null for l in std.text.lines(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))]
+}
+
+priv fn types_of(all: [std.json.Value]) -> str { std.text.join([text_at(v, "type") for v in all], " ") }
+
+test "an rpc host gets each delta with the whole reply, the delta alone, or nothing, as it asked" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Stdio.Capture } {
+            let whole = served()
+            let all = replied(mut whole)?
+            assert types_of(all) == "agent_start turn_start message_start message_update message_update message_update message_update message_end"
+            let last = all[5].clone()
+            assert text_at(dig(last, ["assistantMessageEvent"]), "type") == "text_delta" && text_at(dig(last, ["assistantMessageEvent"]), "delta") == "héllo\"\n"
+            let text = parts_of(dig(last, ["message", "content"]))
+            assert text.len() == 1 && text_at(text[0], "text") == "say \"héllo\"\n"
+            assert dig(last, ["assistantMessageEvent", "partial"]).encode() == dig(last, ["message"]).encode()
+            let small = served()
+            small.delta_only = true
+            let short = replied(mut small)?
+            assert types_of(short) == types_of(all)
+            assert dig(short[5], ["message"]).encode() == "{\"role\":\"assistant\"}" && dig(short[5], ["assistantMessageEvent", "partial"]).is_null()
+            assert text_at(dig(short[5], ["assistantMessageEvent"]), "delta") == "héllo\"\n"
+            let quiet = served()
+            quiet.filtered = true
+            quiet.events = ["message_end"]
+            let few = replied(mut quiet)?
+            assert types_of(few) == "message_end"
+            let ended = parts_of(dig(few[0], ["message", "content"]))
+            assert ended.len() == 1 && text_at(ended[0], "text") == "say \"héllo\"\n"
+        }
+    }
+}
+
+priv fn waited_text(file: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200 {
+        let text = file_text(file) ?? ""
+        if text.ends_with("\n") { return text }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    ""
+}
+
+/// A server whose input is a named pipe nobody writes to until `say` does.
+test "an idle rpc server waits for its host and passes a command on in the same round" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("rpc")?
+        defer dir.close()?
+        let door = dir.join("in")?
+        let told = dir.join("told")?
+        let made = hear_all(std.sys.argv_command(["/usr/bin/mkfifo", door.clone()]), 5)?
+        assert made.code == 0
+        // The lowest free number is given out, so the pipe becomes input 0.
+        let had = std.os.Libc.fcntl(0, 0, 10)?
+        std.os.close(std.os.from_raw(0i32))?
+        let input = std.os.Libc.open(door, 2, 0u32)?
+        defer { let _ = try std.os.close(std.os.from_raw(0i32)); let _ = try std.os.Libc.fcntl(had, 0, 0); let _ = try std.os.close(std.os.from_raw(had)) }
+        assert input == 0
+        let cmd = std.sys.command("/bin/sh")
+        for a in ["-c", "exec cat > \"$$1\"", "sh", told.clone()] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        defer child.abort()
+        let r = served()
+        let rounds: u64 = 0
+        let until = std.sys.Clock.wall().ns + 600_000_000
+        while std.sys.Clock.wall().ns < until { assert r.pump(mut child)?; rounds += 1 }
+        std.sys.Stdio.eprintln("RPC idle rounds in 600 ms: $rounds")
+        assert rounds <= 13
+        let line = "{\"id\":\"a\",\"type\":\"get_messages\"}\n"
+        let sent = try std.os.Libc.write(0, std.bytes.of_str(line))
+        assert sent is .Ok(_)
+        assert r.pump(mut child)?
+        assert r.out.is_empty() && r.asks.len() == 1 && !r.still()
+        assert waited_text(told) == "{\"id\":\"r1\",\"get\":\"messages\"}\n"
+    }
+}
