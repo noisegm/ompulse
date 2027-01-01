@@ -23,11 +23,50 @@ priv fn next_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Std
 priv enum Typed { Text { text: str }, End, Due, Picture, Editor, Find, Order { text: str } }
 
 /// Which help with writing the person wants.
-pub struct Help { current_model: str = "", planning: bool = false, pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
+pub struct Help { presets: u64 = 0, directing: bool = false, goal_active: bool = false, current_model: str = "", planning: bool = false, pub veils: bool = false, pub on: bool, pub corrects: bool, pub emoji: bool, pub holds: bool, pub submit: str, pub shape: str = "", pub menu_from: u64 = 100, pub spill_over: u64 = 2000, starts_normal: bool = false, shows_command: bool = true, mode_shown: str = "text", ime_safe: bool = false, reflows: bool = false, accent: str = "" }
 
 /// The empty filter introduces commands. Keep the same trailing space as
 /// the command table so Tab inserts a whole word.
-priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
+priv fn command_choices(word: str, commands: [str], limit: u64, native: bool = false) -> Vec<str> {
+    if native && word.starts_with("/") && word.len() > 1 {
+        // Prefer a matching name over a description. Keep exact and prefix
+        // matches together before applying the user's completion history.
+        let query = std.text.lower(word)
+        let prefix: Vec<str> = []
+        let rest: Vec<str> = []
+        for command in commands {
+            if std.text.lower(command).starts_with(query) { prefix.push(command.clone()) }
+            else { rest.push(command.clone()) }
+        }
+        prefix.sort()
+        while prefix.len() > limit { let _ = try prefix.pop() }
+        if prefix.len() == limit { return prefix }
+        for fuzzy in like_most(limit - prefix.len(), rest, word) { prefix.push(fuzzy.clone()) }
+        if prefix.len() == limit || query.len() < 3 { return prefix }
+        let needle = query[1..query.len()].clone()
+        // Prefer the dedicated native descriptions, then search legacy help.
+        // The short worktree alias is also accepted by Talk.command.
+        let related: Vec<(u64, str)> = []
+        for command in commands {
+            if one_of(prefix.view_of(), command) { continue }
+            let name = std.text.trim(command)
+            let summary = native_command_summary(name)
+            let priority: u64 = if summary == menu_summary(name) { 3 } else if std.text.lower(summary).starts_with(needle) { 0 }
+                else if name == "/goal" { 2 } else { 1 }
+            for part in std.text.split(std.text.lower(summary), " ") {
+                if !part.starts_with(needle) { continue }
+                let item = if name == "/worktree" && !one_of(commands, "/wt ") { "/wt " } else { command.clone() }
+                related.push((priority, item))
+                break
+            }
+        }
+        related.sort_by_key({ row => row.0 })
+        for row in related {
+            if prefix.len() == limit { break }
+            prefix.push(row.1.clone())
+        }
+        return prefix
+    }
     if word != "/" { return like_most(limit, [c.clone() for c in commands], word) }
     let choices: Vec<str> = []
     for c in ["/model ", "/login ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
@@ -55,17 +94,38 @@ priv fn menu_summary(name: str) -> str {
     }
 }
 
-priv fn menu_row(word: str, cols: u64, help: Help, selected: bool) -> str {
+priv fn native_command_summary(name: str) -> str {
+    match name {
+        "/model" => "Switch model for this session",
+        "/modelpreset" => "Save and switch model presets (role models + thinking level)",
+        "/move" => "Move the current session to a different directory",
+        "/memory" => "Inspect and operate memory maintenance",
+        "/remove-dir" => "Remove a workspace directory from this session",
+        "/worktree" | "/wt" => "Move this session into a new worktree, changes included",
+        "/plan" => "Toggle plan mode (agent plans before executing)",
+        "/plan-review" => "Re-open the plan review for the last plan (plan mode only)",
+        "/vibe" => "Toggle vibe mode (direct persistent task/guard worker sessions, read-only toolset)",
+        "/goal" => "Toggle goal mode (persistent autonomous objective for this session)",
+        _ => menu_summary(name),
+    }
+}
+
+priv fn menu_row(word: str, cols: u64, help: Help, selected: bool, native: bool = false) -> str {
     let name = plain(std.text.trim(word))
     let lead: str = if selected { "${BLUE}› $OFF" } else { "  " }
     let width = std.num.max(cols, 3) - 3
-    let about = menu_summary(name)
+    let about = if native { native_command_summary(name) } else { menu_summary(name) }
     if width < 31 || about.is_empty() || std.text.str_width(name) > 15 { return "$lead$DIM${first_columns(name, width)}$OFF" }
     let status: str = match name {
         "/model" => plain(first_columns(help.current_model, width / 3)),
+        "/modelpreset" if native => if help.presets == 0 { "none saved" } else { "${help.presets} saved" },
+        "/plan-review" if native => if help.planning { "plan active" } else { "plan not active" },
+        "/vibe" if native => if help.directing { "on" } else { "off" },
+        "/goal" if native => if help.goal_active { "on" } else { "off" },
         "/plan" => if help.planning { "on" } else { "off" },
         _ => "",
     }
+    if native { return "$lead$name  $about${if status.is_empty() { "" } else { "  $status" }}" }
     let space = width - 17 - std.text.str_width(status)
     let summary = first_columns(about, space)
     let gap = if status.is_empty() { "" } else { std.text.repeat(" ", space - std.text.str_width(summary) + 1) }
@@ -245,7 +305,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if show && offers.is_empty() && word.starts_with("/") && word.len() == line.at {
                 let room = most - (last - first)
                 let count = std.num.min(line.ways.shown, if room > 2 { room - 2 } else { 0 })
-                let near = command_choices(word, commands, count)
+                let near = command_choices(word, commands, count, home)
                 if home && line.at == line.text.len() {
                     line.rank_choices(mut near, false)
                     line.home_menu = near.clone()
@@ -341,7 +401,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     if !sure.is_empty() || word.len() < 2 && word != "/" { continue }
                     let at = word.starts_with("@")
                     if at && files is .None { files = .Some(names_here(root)) }
-                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { command_choices(word, commands, line.ways.shown) }
+                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { command_choices(word, commands, line.ways.shown, home) }
                     if offers.is_empty() { continue }
                 }
                 line.swap_word(offers[turn % offers.len()])
@@ -411,7 +471,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     next.root = root.clone()
                     next.selected = line.home_index
                     for name in line.home_menu {
-                        next.choices.push(if name.starts_with("@") { std.text.trim_end(name) } else { no_escapes(menu_row(name, cols, help, false)) })
+                        next.choices.push(if name.starts_with("@") { std.text.trim_end(name) } else { no_escapes(menu_row(name, cols, help, false, true)) })
                     }
                     for x in extra { if x.starts_with("  ↳ ") { next.hints.push(no_escapes(x["  ↳ ".len()..x.len()])) } }
                     for note in [line.note.clone(), spoken.note.clone(), voiced.clone()] {

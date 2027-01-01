@@ -26,3 +26,20 @@ test "the two shift enter encodings insert a newline without submitting" {
     assert l.press("\x1b[27;2;13~") is .Nothing
     assert l.text == "\n\n"
 }
+
+test "native command suggestions rank prefixes and respect the visible limit" {
+    let names: Vec<str> = ["/move ", "/modelpreset ", "/model ", "/memory ", "/plan "]
+    assert command_choices("/mo", names.view_of(), 2, true) == ["/model ", "/modelpreset "]
+    assert command_choices("/MO", names.view_of(), 5, true) == ["/model ", "/modelpreset ", "/move ", "/memory ", "/plan "]
+    assert command_choices("/mo", names.view_of(), 0, true).is_empty()
+    assert command_choices("/mo", names.view_of(), 1) == ["/move "]
+    assert command_choices("/mo", ["/help "], 10, true).is_empty()
+}
+
+test "native command suggestions rank actions, mode descriptions and aliases" {
+    let names: Vec<str> = ["/plan ", "/plan-review ", "/goal ", "/compact ", "/vibe ", "/omfg ", "/remove-dir ", "/memory ", "/modelpreset ", "/model ", "/move ", "/worktree "]
+    let got = command_choices("/mo", names.view_of(), 10, true)
+    assert got == ["/model ", "/modelpreset ", "/move ", "/memory ", "/remove-dir ", "/wt ", "/plan ", "/plan-review ", "/vibe ", "/goal "]
+    assert command_choices("/work", names.view_of(), 1, true) == ["/worktree "]
+    assert command_choices("/mo", ["/goal "], 10, true) == ["/goal "]
+}
