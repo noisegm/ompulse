@@ -23,7 +23,8 @@ pub fn shell_words(command: str) -> Vec<str> { ["/bin/bash", "-c", SHELL.clone()
 /// that may take. It runs inside the limits of the command.
 priv const DIRENV: str = r#"if [ -f .envrc ] && command -v direnv >/dev/null 2>&1; then
   direnv export bash > "$TMPDIR/.direnv" 2>/dev/null & p=$!
-  (sleep LIMIT; kill $p) >/dev/null 2>&1 & w=$!
+  (trap 'kill $!; exit' TERM; sleep LIMIT & wait $! && kill $p) >/dev/null 2>&1 & w=$!
+  disown $w
   wait $p 2>/dev/null && . "$TMPDIR/.direnv"
   kill $w 2>/dev/null
 fi
@@ -189,17 +190,25 @@ pub fn job_goes(base: str) -> bool needs { Machine } {
 pub fn job_state(base: str) -> Going needs { Machine } { std.json.decode<Going>(file_text("$base.state") ?? "") ?? Going {} }
 
 /// Those of one project, or of all with an empty `root`; the newest first.
-pub fn known_jobs(root: str) -> Vec<Known> needs { Machine } {
-    let out: Vec<(i64, Known)> = []
+pub fn known_jobs(root: str) -> Vec<Known> needs { Machine } { [ x.0.clone() for x in jobs_written(root) ] }
+
+/// The same with what is written down of each, so that it is not read again.
+pub fn jobs_written(root: str) -> Vec<(Known, Errand)> needs { Machine } {
+    let out: Vec<(Known, Errand)> = []
     for e in std.sys.Fs.list(listed()) ?? [] {
         let path = std.path.join(listed(), e.name)
         let k = std.json.decode<Known>(file_text(path) ?? "") ?? continue
+        // A job of another project is not read, only looked for.
+        if !root.is_empty() && k.root != root {
+            if !(std.sys.Fs.exists("${k.base}.json") ?? true) { let _ = try std.sys.Fs.remove(path) }
+            continue
+        }
         // Its chat was deleted.
         let what = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? { let _ = try std.sys.Fs.remove(path); continue }
-        if root.is_empty() || k.root == root { out.push((0 - what.at, k)) }
+        out.push((k, what))
     }
-    out.sort_by_key(|x| x.0)
-    [ x.1.clone() for x in out ]
+    out.sort_by_key(|x| 0 - x.1.at)
+    out
 }
 
 /// Agent's keepers remain responsible for launching, retrying and stopping

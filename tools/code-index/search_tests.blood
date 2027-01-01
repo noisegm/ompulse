@@ -1,0 +1,30 @@
+namespace codeindex
+
+priv fn scored(score: f32, hash: str) -> Scored {
+    let b: [u8] = hash
+    let fixed: [u8; 64] = [0; 64]
+    for i in 0..b.len() { fixed[i] = b[i] }
+    Scored { score, hash: fixed }
+}
+
+priv struct Plain { score: f32, hash: str }
+
+test "the best come out in the order of a full sort, ties and copies included" {
+    let heap = std.BinaryHeap.new()
+    let all: Vec<Plain> = []
+    let seed: u64 = 7
+    for i in 0..4_000 {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        // Few scores and few hashes: many ties, and the same chunk twice.
+        let score = (seed % 13).to_f32() / 13.0 - 0.5
+        let hash = "${seed % 900}"
+        heap.push(scored(score, hash))
+        all.push(Plain { score, hash: hash.clone() })
+    }
+    all.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.hash, b.hash) } }
+    for want in all {
+        assert heap.pop() is .Some(got) && got.score == want.score && got.text() == want.hash
+    }
+    assert heap.pop() is .None
+    assert scored(0.0, "").text() == ""
+}

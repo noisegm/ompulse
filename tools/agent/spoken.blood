@@ -197,6 +197,8 @@ priv struct OutLoud {
     asked: str = ""
     call: str = ""
     before: u64 = 0
+    /// The talk's writing when it was last looked through for the answer.
+    looked: (u64, i64, u64) = never_looked()
     /// Sound not yet given to the player, and when what it has will be over.
     sound: std.bytes.Bytes = std.bytes.Bytes.new()
     until: i64 = 0
@@ -352,9 +354,23 @@ priv fn OutLoud.live_loop(mut o: OutLoud, mut ws: Ws, mut mic: std.sys.IoChild, 
     ""
 }
 
+priv fn never_looked() -> (u64, i64, u64) { (0, 0, 0) }
+
+/// Whether the writing at `path` may hold what was not seen there: it is not
+/// `looked`, which becomes what it is now. Taken before reading. A file that is
+/// not there is always looked for.
+priv fn unseen(path: str, mut looked: (u64, i64, u64)) -> bool needs { std.sys.Fs } {
+    let now: (u64, i64, u64) = match (try std.sys.Fs.stat(path)) { .Ok(x) => (x.len, x.modified.ns, x.inode), .Err(_) => (0, 0, 0) }
+    if now.2 != 0 && now.0 == looked.0 && now.1 == looked.1 && now.2 == looked.2 { return false }
+    looked = now
+    true
+}
+
 /// Gives the voice the answer to what it had asked of the chat.
 priv fn OutLoud.live_done(mut o: OutLoud, mut ws: Ws) needs { Machine } fails { Failed } {
-    if o.call.is_empty() { return }
+    // The loop comes here every few milliseconds; the talk gains a line only
+    // when a turn ends.
+    if o.call.is_empty() || !unseen(std.path.join(desk_of(o.name), "turns.jsonl"), mut o.looked) { return }
     let all = exchanges(o.name)
     for k in o.before..all.len() {
         if std.text.trim(all[k].asked) != std.text.trim(o.asked) { continue }
@@ -406,6 +422,7 @@ priv fn OutLoud.live_event(mut o: OutLoud, mut ws: Ws, text: str) needs { Machin
             // A request cannot be a command of the chat.
             o.asked = if want.starts_with("/") || want.starts_with("!") { "Do this: $want" } else { want }
             o.call = call
+            o.looked = (0, 0, 0)
             o.note("asks for: ${o.asked}")
             if o.peer is .Some(id) { live_tell(o.desk, id, "\"phase\":\"working\"") }
             try { std.sys.Fs.write_atomic(std.path.join(o.desk, "mail-$now"), o.asked)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot reach the chat: ${kind.message()}" } }
