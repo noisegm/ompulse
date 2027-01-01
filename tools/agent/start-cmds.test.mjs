@@ -103,8 +103,15 @@ test("print mode sends no personality, as render-system -p shows", async (t) => 
 
 test("render-system --tool-prompts shows an example call for each tool", async (t) => {
   const l = await lab(t, []);
+  // The agent offers these two tools when the local knowledge helper exists.
+  l.env.HOME = l.root;
+  const helpers = join(l.root, ".local/bin/.blood-knowledge");
+  mkdirSync(helpers, { recursive: true });
+  writeFileSync(join(helpers, "experience.py"), "");
   const words = ["render-system", "--dir", l.src, "--tool-prompts"];
   const out = execFileSync(BIN, words, { env: l.env, encoding: "utf8" });
+  assert.match(out, /^## experience$/m);
+  assert.match(out, /^## repair$/m);
   const tools = out.split(/^## /m).slice(1);
   assert.ok(tools.length > 10, out);
   for (const block of tools) {
