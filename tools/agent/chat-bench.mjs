@@ -30,6 +30,12 @@ export function installedEnv(l) {
   return env;
 }
 
+/** Lets a lab go without the learning service that may be installed in the home of this computer. */
+export function withoutHostLearning(l) {
+  l.env.HOME = l.root;
+  return l;
+}
+
 // Keep fixture commits independent of the host's Git identity and signing setup.
 export function fixtureGit(cwd, ...words) {
   const config = [

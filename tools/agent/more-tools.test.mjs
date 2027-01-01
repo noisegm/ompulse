@@ -16,7 +16,7 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, withoutHostLearning } from "./chat-bench.mjs";
 
 const answers = (l) =>
   l.asked
@@ -74,6 +74,7 @@ test("what is kept is known in the next chat, and can be dropped", async (t) => 
     { say: "ok" },
     { say: "- The owner wants short answers\nnot this\n- Releases go out on Tuesdays" },
   ]);
+  withoutHostLearning(l);
   await l.pipe("go\n");
   await l.pipe("hello\n/learn\n/memory drop 1\n");
   assert.match(l.asked[2].body.messages[0].content, /- Releases go out on Tuesdays/);

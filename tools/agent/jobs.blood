@@ -25,7 +25,8 @@ priv const DIRENV: str = r#"if [ -f .envrc ] && command -v direnv >/dev/null 2>&
   direnv export bash > "$TMPDIR/.direnv" 2>/dev/null & p=$!
   (sleep LIMIT; kill $p) >/dev/null 2>&1 & w=$!
   wait $p 2>/dev/null && . "$TMPDIR/.direnv"
-  kill $w 2>/dev/null
+  # Waited for, or bash says in the command's output that it was ended.
+  kill $w 2>/dev/null; wait $w 2>/dev/null
 fi
 "#
 
