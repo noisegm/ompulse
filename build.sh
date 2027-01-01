@@ -13,6 +13,8 @@ bash tools/code-index/build-native.sh
 (cd tools/code-index && "$compiler" build -o code-index)
 (cd tools/agent && "$compiler" build -o agent)
 install -m 755 tools/code-index/code-index out/code-index
+# omp:// resolves the manual beside the installed executable.
+install -m 644 tools/agent/README.md out/README.md
 install -m 755 tools/agent/agent out/ompulse
 # Remove only the alias made by earlier builds. Leave user-owned files alone.
 if [[ -L out/code-agent && "$(readlink out/code-agent)" == ompulse ]]; then
