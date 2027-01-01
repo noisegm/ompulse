@@ -130,7 +130,9 @@ pub fn Shop.grep(s: Shop, input: str, mut far: Outside) -> str needs { Machine }
         let text: str = ""
         if before > 0 || after > 0 || hashed { if (try s.text_in(f.path, mut far)) is .Ok(t) { text = t.clone() } }
         let all = std.text.lines(text)
-        if hashed && !text.is_empty() { out.push("[${f.path}#${file_tag(text)}]\n") }
+        let tag = if hashed && !text.is_empty() { file_tag(text) } else { "" }
+        if !tag.is_empty() { out.push("[${f.path}#$tag]\n") }
+        let spans: Vec<(u64, u64)> = []
         let done: u64 = 0
         for k in 0..shown {
             let n = f.lines[k]
@@ -145,9 +147,10 @@ pub fn Shop.grep(s: Shop, input: str, mut far: Outside) -> str needs { Machine }
                 out.push(if hashed { "${if matched { "*" } else { " " }}$row:$words\n" } else if matched { "${f.path}:$row:$words\n" } else { "${f.path}-$row-$words\n" })
                 row += 1
             }
-            if hashed && !text.is_empty() && last >= std.num.max(first, done + 1) { s.saw(f.path, text, std.num.max(first, done + 1), last) }
+            if last >= std.num.max(first, done + 1) { spans.push((std.num.max(first, done + 1), last)) }
             done = std.num.max(done, last)
         }
+        if !tag.is_empty() { s.saw_all(f.path, tag, spans) }
         if f.lines.len() > shown { out.push("[${f.lines.len() - shown} more matches in ${f.path}]\n") }
     }
     if to < found.len() { out.push("[${found.len() - to} more files; use skip=$to for the next page]\n") }

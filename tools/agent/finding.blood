@@ -227,19 +227,32 @@ priv fn add_term(mut files: Vec<Ranked>, lower: [str], term: str, here: [Ranked]
     }
 }
 
+/// What `code-index` is asked to find the lines with a term.
+priv fn term_words(term: str, under: str, no_sync: bool) -> Vec<str> {
+    let words: Vec<str> = ["grep", "--limit", "1000", "--regex"]
+    if no_sync { words.push("--no-sync") }
+    if !under.is_empty() { words.push("--path"); words.push(under.clone()) }
+    words.push("--")
+    words.push("(?i)${exactly(term)}")
+    words
+}
+
 /// Stage one and two: the files by their words, then by their names.
 priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bool, terms: [str], mut asked: FindAsked, mut far: Outside) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
     let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, mut far, "file", hidden, true)? if !find_passes_over(p)]
     let listed = files.len()
     // Lowered once for all the terms.
     let lower: Vec<str> = [std.text.lower(f.path) for f in files]
-    for term in terms {
-        let words: Vec<str> = ["grep", "--limit", "1000", "--regex"]
-        if !under.is_empty() { words.push("--path"); words.push(under.clone()) }
-        words.push("--")
-        words.push("(?i)${exactly(term)}")
+    let knows = true
+    for k in 0..terms.len() {
+        let term = terms[k].clone()
+        // The first has just looked through the whole checkout for changes.
+        let said = try s.index(term_words(term, under, k > 0 && knows))
+        let refused = said is .Err(e) && e.why.contains("argument '--no-sync'")
+        // A `code-index` from before that flag looks for changes each time.
+        if refused { knows = false; said = try s.index(term_words(term, under, false)) }
         let here: Vec<Ranked> = []
-        for line in std.text.lines(s.index(words)?) {
+        for line in std.text.lines(said?) {
             let at = std.text.find(line, ":") ?? continue
             let path = line[0..at].clone()
             if here.is_empty() || here[here.len() - 1].path != path { here.push(Ranked { path, score: 0.0 }) }

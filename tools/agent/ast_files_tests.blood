@@ -4,3 +4,43 @@ test "names from overlapping paths are taken once, in the order first seen" {
     assert each_once(["b", "a", "b", "c", "a"]) == ["b", "a", "c"]
     assert each_once([]).is_empty()
 }
+
+priv fn shape_found(file: str, text: str, pat: str, out: str) -> str fails { Failed } {
+    let hits = shape_hits(file, text, pat, shape_of(pat)?, .Some(out.clone()))
+    std.text.join(["${h.from}-${h.to} ${h.new} (${h.meta})" for h in hits], "; ")
+}
+
+test "a pattern is found by its pieces, also where a file has only some of them" {
+    assert shape_found("a.ts", "log( 1, x );\nlog(2)", r"log($A, $$$REST)", r"say($A)")? == "0-11 say(1) (A=1, REST=x)"
+    assert shape_found("a.ts", "logs(1, 2)", r"log($A, $B)", "")? == ""
+    assert shape_found("a.ts", "say(1)", r"log($A)", "")? == ""
+    // A name fits anything, so no piece of the text may be passed over for it.
+    assert shape_found("a.ts", "a == a; b == c", r"$X == $X", "true")? == "0-6 true (X=a)"
+    // A lone `$` stands for itself.
+    assert shape_found("a.sh", r"echo $(pwd)", r"$(pwd)", "x")? == "5-11 x ()"
+    // A word that is only in a comment is no match.
+    assert shape_found("a.py", "# log(1)\nlog(2)", r"log($A)", "")? == "9-15  (A=2)"
+    assert (try shape_of(r"$$$A")) is .Err(_)
+    assert (try shape_of("")) is .Err(_)
+}
+
+test "one run over many files gives each file its own matches" {
+    let hit = ToolHit { file: "b.ts", from: 0, to: 1 }
+    let got = hits_by_file([hit.clone(), ToolHit { file: "b.ts", from: 4, to: 5 }], ["a.ts", "b.ts"])
+    assert got is .Some(all) && all.len() == 2 && all[0].is_empty() && all[1].len() == 2 && all[1][1].from == 4
+    // Another way to write the name must not pass for no match.
+    assert hits_by_file([hit], ["./b.ts"]) is .None
+}
+
+test "matches of a file that changed since are not used" {
+    let hit = ToolHit { file: "a.ts", from: 4, to: 7, was: "foo" }
+    assert hits_hold("let foo", [hit.clone()])
+    assert !hits_hold("let  foo", [hit.clone()])
+    assert !hits_hold("let", [hit.clone()])
+    assert !hits_hold("let bar", [hit])
+    // An offset may now be inside a letter.
+    assert !hits_hold("l\u{20AC}foo", [ToolHit { file: "a.ts", from: 2, to: 4, was: "x" }])
+    // A replacement may end before the match does, not after it.
+    assert hits_hold("let foo;", [ToolHit { file: "a.ts", from: 4, to: 7, was: "foo;" }])
+    assert !hits_hold("let foo;", [ToolHit { file: "a.ts", from: 4, to: 8, was: "foo" }])
+}

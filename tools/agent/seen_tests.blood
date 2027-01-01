@@ -47,3 +47,20 @@ test "a summary records what it showed only when the read is tagged" {
         assert kept.len() > 2
     }
 }
+
+test "ranges recorded at once count as those recorded one by one, and a changed file starts anew" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let tmp = std.test.TempDir.with_prefix("seen")?
+        defer tmp.close()?
+        let s = Shop { root: tmp.path(), scratch: tmp.path(), network: .None, log: tmp.join("desk/log.jsonl")? }
+        let whole = code_of(3)
+        s.saw("a.rs", whole, 1, 2)
+        s.saw_all("a.rs", file_tag(whole), [(4u64, 4u64), (9, 12)])
+        let first = "${file_tag(whole)}\n1 2\n4 4\n9 12\n"
+        assert record(s.desk()) == first
+        s.saw_all("a.rs", file_tag("other"), [])
+        assert record(s.desk()) == first
+        s.saw_all("a.rs", file_tag("other"), [(1u64, 1u64)])
+        assert record(s.desk()) == "${file_tag("other")}\n1 1\n"
+    }
+}

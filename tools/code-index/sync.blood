@@ -57,6 +57,14 @@ pub fn sync(mut db: Db, root: str) -> Synced
     Synced { checkout, files: after.files.len(), updated, removed: changes.removed.len() }
 }
 
+/// The checkout as it was last synced, for a caller that has just done that.
+/// One that never was is synced now.
+pub fn indexed(mut db: Db, root: str) -> i64
+    needs { Sqlite, TreeSitter, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    if find_checkout(mut db, root)? is .Some(id) { return id }
+    sync(mut db, root)?.checkout
+}
+
 /// The chunk at `at` in `text`, or none when those lines no longer hold it.
 pub fn slice(text: str, lines: Lines, at: Location) -> Option<str> {
     if at.first == 0 || at.last < at.first || at.last > lines.len() { return .None }
