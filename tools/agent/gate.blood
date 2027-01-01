@@ -124,6 +124,8 @@ pub struct WebGate {
     pub only: Vec<str> = []
     /// Further doors, each for a browser context with a list of its own.
     priv doors: Vec<Door> = []
+    /// Passes in a row with nothing to do.
+    priv still: u64 = 0
 }
 
 priv struct Door { fd: i32, only: Vec<str> }
@@ -177,7 +179,9 @@ pub fn WebGate.turn(mut g: WebGate) needs { std.os.Libc, std.sys.Net, std.sys.Dn
         if g.ways[i].server >= 0 { shut(g.ways[i].server) }
         let _ = try g.ways.remove(i)
     }
-    if !moved { std.sys.Clock.sleep(std.time.millis(4)) }
+    g.still = if moved { 0 } else { g.still + 1 }
+    // Quiet for a while: wake less often.
+    if !moved { std.sys.Clock.sleep(std.time.millis(if g.still < 250 { 4 } else { 20 })) }
 }
 
 /// Whether a host is one of those listed, or the list is empty.

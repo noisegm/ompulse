@@ -253,10 +253,11 @@ priv fn known_to_think(model: str) -> bool {
 }
 
 /// `/v1/pi/models`: what `/v1/models` lists, as omp's model specs.
-priv fn pi_specs(names: [str], listed: std.json.Value) -> str needs { Machine } {
+priv fn pi_specs(found: Option<Catalog>, names: [str], listed: std.json.Value) -> str needs { Machine } {
     let rows: Vec<str> = []
+    let .Some(cat) = found else { return "{\"models\":[]}" }
     for n in names {
-        let c = choose(n, "") ?? continue
+        let c = choose_in(cat, n) ?? continue
         let price = if c.place.price.len() >= 3 { ",\"cost\":{\"input\":${std.text.fmt_f64_fixed(c.place.price[0], 4)},\"output\":${std.text.fmt_f64_fixed(c.place.price[1], 4)},\"cacheRead\":${std.text.fmt_f64_fixed(c.place.price[2], 4)},\"cacheWrite\":0}" } else { "" }
         // The levels we pass on: those the provider's list says. Where it says
         // nothing, all of them, for a model known to think by its name or one

@@ -39,11 +39,9 @@ pub fn keep_browser(chrome: str, folder: str, reach: Reachable, owner: i32, args
             let began = try watcher("ws://127.0.0.1:${lines[0]}${lines[1]}", folder)
             if began is .Ok(w) { watching.push(w) }
         }
+        let had = log.len()
         let _ = try child.read_stdout_within(mut log, 1_000_000)
-        if log.len() > 0 {
-            if log.len() > 8_000 { log.consume(log.len() - 8_000) }
-            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
-        }
+        keep_log(folder, mut log, had)
         let done = try child.try_wait()
         if done is .Ok(.Some(_)) { break }
         if (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) { break }
@@ -64,7 +62,10 @@ priv fn keep_app(program: str, folder: str, owner: i32, args: [str]) -> u8 needs
     let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })? } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), kind.message()); fail Failed { why: "cannot start $program" } } }
     let log = std.bytes.Bytes.new()
     let told = false
+    // What an earlier run said does not stay.
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), "")
     while !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) && (owner <= 0 || Posix.alive(owner)) {
+        let had = log.len()
         let _ = try child.read_stdout_within(mut log, 100_000_000)
         let said = std.text.from_utf8_lossy(log.view_of())
         // Chromium and Electron say where they listen.
@@ -72,8 +73,7 @@ priv fn keep_app(program: str, folder: str, owner: i32, args: [str]) -> u8 needs
             let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "${Posix.pid()}\n${std.text.trim(said[at + 22..end].clone())}")
             told = true
         }
-        if log.len() > 8_000 { log.consume(log.len() - 8_000) }
-        let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
+        keep_log(folder, mut log, had)
         let done = try child.try_wait()
         if done is .Ok(.Some(_)) { break }
         std.sys.Clock.sleep(std.time.millis(10))
@@ -81,6 +81,14 @@ priv fn keep_app(program: str, folder: str, owner: i32, args: [str]) -> u8 needs
     child.abort()
     for name in ["ports", "stop"] { let _ = try std.sys.Fs.remove(std.path.join(folder, name)) }
     0
+}
+
+/// Keeps the end of what a browser said, written only when it said more than
+/// the `had` bytes it had.
+priv fn keep_log(folder: str, mut log: std.bytes.Bytes, had: u64) needs { Machine } {
+    if log.len() <= had { return }
+    if log.len() > 8_000 { log.consume(log.len() - 8_000) }
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
 }
 
 priv fn close_idle(mut w: Watcher, folder: str, before: i64) needs { Machine } {
@@ -127,11 +135,9 @@ priv fn keep_webkit(program: str, folder: str, reach: Reachable, owner: i32) -> 
         let now = std.sys.Clock.wall().ns
         if now < next { continue }
         next = now + 100_000_000
+        let had = log.len()
         let _ = try child.read_stdout_within(mut log, 1_000_000)
-        if log.len() > 0 {
-            if log.len() > 8_000 { log.consume(log.len() - 8_000) }
-            let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "browser.log"), std.text.from_utf8_lossy(log.view_of()))
-        }
+        keep_log(folder, mut log, had)
         let done = try child.try_wait()
         if done is .Ok(.Some(_)) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) || owner > 0 && !Posix.alive(owner) { break }
     }
@@ -152,10 +158,14 @@ priv fn keep_watch(url: str, folder: str, owner: i32) -> u8 needs { Machine, std
     // Orders name hosts to allow through a gate; here nothing goes through it.
     let (unused, _) = gate_open(Reachable { near: false, far: false })?
     try { std.sys.Fs.write_atomic(std.path.join(folder, "ports"), "${Posix.pid()}\n$url")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
+    // Passes since an order last waited.
+    let still: u64 = 0
     while !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? true) && (owner <= 0 || Posix.alive(owner)) {
+        still = if std.sys.Fs.exists(std.path.join(folder, "cmd.json")) ?? false { 0 } else { still + 1 }
         let went = try w.turn(mut unused)
         if went is .Err(_) { break }
-        std.sys.Clock.sleep(std.time.millis(5))
+        // Quiet for a while: wake less often. Orders come in runs.
+        std.sys.Clock.sleep(std.time.millis(if still < 250 { 5 } else { 20 }))
     }
     // Tabs we made in their Chrome through the relay end with the chat.
     if owner > 0 && !Posix.alive(owner) {

@@ -59,6 +59,8 @@ priv fn held() -> Vec<Held> needs { Machine } {
     let book = ledger()
     let known = parts_of(dig(book, ["known"]))
     let seen: Vec<str> = []
+    // Listed once, so that only a key that is there is asked for.
+    let stored = secret_names("agent-chat")
     let add = places() ?? []
     for p in add {
         if p.url.is_empty() || on_this_mac(p.url) { continue }
@@ -66,10 +68,10 @@ priv fn held() -> Vec<Held> needs { Machine } {
         let names: Vec<str> = [""]
         for a in p.accounts { names.push(a.clone()) }
         for k in known { if text_at(k, "at") == host && !names.contains(text_at(k, "account")) { names.push(text_at(k, "account")) } }
-        for a in names { put_key(mut out, mut seen, p.name, host, a) }
+        for a in names { put_key(mut out, mut seen, stored, p.name, host, a) }
     }
     // Keys for servers only another computer has in its settings.
-    for k in known { put_key(mut out, mut seen, text_at(k, "provider"), text_at(k, "at"), text_at(k, "account")) }
+    for k in known { put_key(mut out, mut seen, stored, text_at(k, "provider"), text_at(k, "at"), text_at(k, "account")) }
     for url in words_in(dig(book, ["signins"])) {
         let s = std.json.decode<Signed>(secret_get(VAULT, url)) ?? continue
         out.push(Held { id: id_of("oauth", url, ""), provider: "mcp:$url", at: url.clone(), account: "", sign: s })
@@ -77,11 +79,11 @@ priv fn held() -> Vec<Held> needs { Machine } {
     out
 }
 
-priv fn put_key(mut out: Vec<Held>, mut seen: Vec<str>, provider: str, host: str, account: str) needs { Machine } {
+priv fn put_key(mut out: Vec<Held>, mut seen: Vec<str>, stored: Option<Vec<str>>, provider: str, host: str, account: str) needs { Machine } {
     let id = id_of("api_key", host, account)
     if seen.contains(id) { return }
     seen.push(id.clone())
-    let key = secret_get("agent-chat", if account.is_empty() { host.clone() } else { "$host#$account" })
+    let key = secret_if(stored.clone(), "agent-chat", if account.is_empty() { host.clone() } else { "$host#$account" })
     if !key.is_empty() { out.push(Held { id, provider: provider.clone(), at: host.clone(), account: account.clone(), key }) }
 }
 
@@ -168,7 +170,8 @@ priv fn Caller.snapshot(mut c: Caller) needs { Serving } {
     let until = now_ms() + wait
     let now = shot(c.meters())
     while had is .Some(g) && g == now.generation && now_ms() < until && !c.left() {
-        std.sys.Clock.sleep(std.time.millis(200))
+        // Each look runs the keychain program, so it is not done often.
+        std.sys.Clock.sleep(std.time.millis(std.num.clamp(until - now_ms(), 0, 1_000)))
         now = shot(c.meters())
     }
     if c.gone { c.begin(499, "application/json", ["Content-Length: 0"]); return }
@@ -195,7 +198,7 @@ priv fn Caller.stream(mut c: Caller) needs { Serving } {
     let quiet = now_ms()
     let above = Posix.parent()
     while !c.gone && Posix.parent() == above {
-        std.sys.Clock.sleep(std.time.millis(250))
+        std.sys.Clock.sleep(std.time.millis(1_000))
         if c.left() { return }
         let now = shot(c.meters())
         if now.generation != had.generation {

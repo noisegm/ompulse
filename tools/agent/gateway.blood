@@ -77,21 +77,18 @@ priv fn Client.keys(k: Client, p: Provider) -> Vec<str> needs { Machine } fails 
     out
 }
 
-/// The models a word stands for, best first: a comma between several, `@` before
-/// a name from the settings. A name alone is looked for where it is made.
 /// The models a word of the `model` field stands for: a role as `@smol` is its
 /// model and then its fallback chain, and a model may have a chain of its own.
-priv fn with_fallbacks(word: str) -> Vec<str> needs { Machine } {
-    let set = try settings(".", "")
-    let .Ok(s) = set else { return [word.clone()] }
+priv fn with_fallbacks(cat: Catalog, word: str) -> Vec<str> needs { Machine } {
+    let .Some(s) = cat.set else { return [word.clone()] }
     let chains = match s.value("retry", "fallback_chains") { .Some(v) => v.clone(), .None => std.json.Value.Null }
     let role = if word.starts_with("@") { word[1..word.len()].clone() } else { "" }
     let first = if role.is_empty() { word.clone() } else {
         let set_to = s.role(role)
-        let usual: str = if set_to.is_empty() && !names_in(own_part("models") ?? std.json.Value.Null).contains(role) { s.word("", "chat", "model", "") } else { set_to }
+        let usual: str = if set_to.is_empty() && !cat.own.contains(role) { s.word("", "chat", "model", "") } else { set_to }
         if usual.is_empty() { role.clone() } else { usual }
     }
-    let whole = match (try choose(first, "")) { .Ok(c) => "${c.place.name}/${c.model}", .Err(_) => first.clone() }
+    let whole = match choose_in(cat, first) { .Some(c) => "${c.place.name}/${c.model}", .None => first.clone() }
     let next = stand_ins(chains, first, whole, [])
     let provider = whole[0..std.text.find(whole, "/") ?? 0].clone()
     let keyed = !(dig(chains, [first.clone()]) is .Null) || !(dig(chains, [whole.clone()]) is .Null) || !(dig(chains, ["$provider/*"]) is .Null)
@@ -103,23 +100,47 @@ priv fn with_fallbacks(word: str) -> Vec<str> needs { Machine } {
     out
 }
 
-priv fn Client.choices(k: Client, word: str) -> Vec<Choice> needs { Machine } fails { Wrong } {
+/// What names are looked up in, read once for a request rather than once for
+/// each model.
+priv struct Catalog { models: ModelSettings, known: Vec<Provider>, set: Option<Settings>, own: Vec<str> }
+
+/// Nothing if the settings cannot be read, and then no name stands for a model.
+priv fn catalog() -> Option<Catalog> needs { Machine } {
+    let models = try model_settings()
+    let known = try places()
+    let .Ok(m) = models else { return .None }
+    let .Ok(all) = known else { return .None }
+    let read = try settings(".", "")
+    let set: Option<Settings> = match read { .Ok(s) => .Some(s.clone()), .Err(_) => .None }
+    .Some(Catalog { models: m.clone(), known: all.clone(), set, own: [n.clone() for n in names_in(own_part("models") ?? std.json.Value.Null)] })
+}
+
+/// What `choose` says of a name.
+priv fn choose_in(cat: Catalog, name: str) -> Option<Choice> needs { Machine } {
+    let got = try cat.models.resolve_model(name, "", cat.known, true)
+    match got { .Ok(c) => .Some(c.clone()), .Err(_) => .None }
+}
+
+/// The models a word stands for, best first: a comma between several, `@` before
+/// a name from the settings. A name alone is looked for where it is made.
+priv fn Client.choices(k: Client, found: Option<Catalog>, word: str) -> Vec<Choice> needs { Machine } fails { Wrong } {
     let out: Vec<Choice> = []
-    let known = places() ?? []
+    let none = Wrong { status: 404, why: "Unknown model `${plain(clip(word, 200))}`; `GET /v1/models` lists them" }
+    let .Some(cat) = found else { fail none }
     let words: Vec<str> = []
-    for w in std.text.split(word, ",") { for x in with_fallbacks(std.text.trim(w)) { words.push(x.clone()) } }
+    for w in std.text.split(word, ",") { for x in with_fallbacks(cat, std.text.trim(w)) { words.push(x.clone()) } }
     for w in words {
         let name = w.clone()
         if name.starts_with("@") { name = name[1..name.len()].clone() }
         for p in [("claude", "anthropic"), ("gpt-", "openai"), ("gemini", "google")] {
-            if name.starts_with(p.0) && !name.contains("/") && !(names_in(own_part("models") ?? std.json.Value.Null).contains(name)) { name = "${p.1}/$name" }
+            if name.starts_with(p.0) && !name.contains("/") && !cat.own.contains(name) { name = "${p.1}/$name" }
         }
-        let c = choose(name, "") ?? continue
+        let c = choose_in(cat, name) ?? continue
         let real = false
-        for p in known { if p.name == c.place.name && !p.url.is_empty() { real = true } }
+        for p in cat.known { if p.name == c.place.name && !p.url.is_empty() { real = true } }
         if real && !c.model.is_empty() && k.may(c) { out.push(c) }
     }
-    if out.is_empty() { fail Wrong { status: 404, why: "Unknown model `${plain(clip(word, 200))}`; `GET /v1/models` lists them" } }
+    if out.is_empty() { fail none }
     out
 }
 
@@ -334,7 +355,7 @@ priv fn Gate.talk(g: Gate, mut c: Caller, k: Client, t: Tongue, pi: bool = false
     let v = std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" }
     let word: Vec<str> = []
     for w in [text_at(v, "modelId"), text_at(v, "model"), text_at(dig(v, ["model"]), "id")] { if !w.is_empty() { word.push(w.clone()) } }
-    let named = k.choices(if word.is_empty() { "" } else { word[0].clone() })?
+    let named = k.choices(catalog(), if word.is_empty() { "" } else { word[0].clone() })?
     let picks: Vec<Choice> = [x.clone() for x in named if model_kind("${x.place.name}/${x.model}").is_empty()]
     if picks.is_empty() {
         let name: str = "${named[0].place.name}/${named[0].model}"
@@ -369,10 +390,7 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
         let as_is = !pi && pick.place.tongue == t && !pick.place.native
         let body: str = ""
         if as_is {
-            // Who asks, and who pays, is not for a client to say.
-            let own = v.encode()
-            if !k.whole { for x in ["metadata", "service_tier", "user", "safety_identifier", "prompt_cache_retention"] { own = changed(std.json.Value.parse(own) ?? std.json.Value.Null, x, .None) } }
-            body = for_cloud(pick, with_more(changed(std.json.Value.parse(own) ?? std.json.Value.Null, "model", .Some(std.json.encode(pick.model))), pick.more))
+            body = for_cloud(pick, with_more(forwarded(v, pick.model, k.whole), pick.more))
         } else {
             let q = if pi { pi_asked(v)? } else { asked_in(t, v)? }
             if !q.think.is_empty() { pick.think = q.think.clone() }
@@ -400,6 +418,23 @@ priv fn Gate.talk_with(g: Gate, mut c: Caller, k: Client, t: Tongue, v: std.json
         }
     }
     fail last
+}
+
+/// A request passed on as it came, under the model's own name. Who asks, and
+/// who pays, is not for a client to say. The fields keep their order, for the
+/// prompt caches.
+priv fn forwarded(v: std.json.Value, model: str, whole: bool) -> str {
+    let out: Vec<str> = []
+    let put = false
+    let named = "\"model\":${std.json.encode(model)}"
+    for k in names_in(v) {
+        if !whole && one_of(["metadata", "service_tier", "user", "safety_identifier", "prompt_cache_retention"], k) { continue }
+        if k == "model" { put = true; out.push(named.clone()); continue }
+        let value = v.get_view(k) ?? continue
+        out.push("${std.json.encode(k)}:${value.encode()}")
+    }
+    if !put { out.push(named.clone()) }
+    "{${std.text.join(out, ",")}}"
 }
 
 /// The model a form names, and where that word stands.
@@ -472,7 +507,7 @@ priv fn Gate.through(g: Gate, mut c: Caller, k: Client, road: str) needs { Servi
     }
     let v = if form { std.json.Value.Null } else { std.json.Value.parse(std.text.from_utf8_lossy(c.body.view_of())) ?? fail Wrong { status: 400, why: "the body is not JSON" } }
     if !form { word = text_at(v, "model") }
-    let pick = k.choices(word)?[0].clone()
+    let pick = k.choices(catalog(), word)?[0].clone()
     pick.who = gate_who(c, k)
     if !(pick.place.tongue is .Chat | .Replies) { fail Wrong { status: 400, why: "${pick.place.name} has nothing at $road" } }
     let new = std.bytes.Bytes.new()
@@ -538,12 +573,12 @@ priv fn Gate.film(g: Gate, mut c: Caller, k: Client) needs { Serving } fails { W
 /// What can be asked for. Asking everyone takes a while, so it is kept for a
 /// quarter of an hour.
 /// A row of `/v1/models`, with what is known of the model.
-priv fn model_row(name: str) -> str needs { Machine } {
+priv fn model_row(cat: Option<Catalog>, name: str) -> str needs { Machine } {
     let row = "{\"id\":${std.json.encode(name)},\"object\":\"model\""
     let kind = model_kind(name)
     if !kind.is_empty() { row.push(",\"kind\":\"$kind\"") }
-    let got = try choose(name, "")
-    let .Ok(c) = got else { return "$row}" }
+    let .Some(found) = cat else { return "$row}" }
+    let c = choose_in(found, name) ?? return "$row}"
     let api = match c.place.tongue { .Claude => "anthropic-messages", .Replies => "openai-responses", .Gemini => "google-generative-ai", .Chat => "openai-completions" }
     "$row,\"api\":\"$api\",\"display_name\":${std.json.encode(c.model)},\"input_modalities\":${if c.place.pictures { "[\"text\",\"image\"]" } else { "[\"text\"]" }}${if c.room > 0 { ",\"context_length\":${c.room}" } else { "" }}${if c.bare { ",\"supports_tools\":false" } else { "" }}}"
 }
@@ -663,7 +698,9 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
         match c.path {
             "/v1/models" => {
                 let rows: Vec<str> = []
-                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { rows.push(model_row(m)) } }
+                let listed = all_models()
+                let cat = catalog()
+                for m in listed { if k.whole || (try k.choices(cat, m)) is .Ok(_) { rows.push(model_row(cat, m)) } }
                 c.answer(200, "{\"object\":\"list\",\"data\":[${std.text.join(rows, ",")}]}")
             },
             "/v1/usage" | "/v1/credentials/check" => {
@@ -672,8 +709,10 @@ pub fn Gate.route(g: Gate, mut c: Caller) needs { Serving } fails { Wrong } {
             },
             "/v1/pi/models" => {
                 let served: Vec<str> = []
-                for m in all_models() { if k.whole || (try k.choices(m)) is .Ok(_) { served.push(m.clone()) } }
-                c.answer(200, pi_specs(served, std.json.Value.parse(std.sys.Fs.read_text(std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")) ?? "") ?? std.json.Value.Null))
+                let listed = all_models()
+                let cat = catalog()
+                for m in listed { if k.whole || (try k.choices(cat, m)) is .Ok(_) { served.push(m.clone()) } }
+                c.answer(200, pi_specs(cat, served, std.json.Value.parse(std.sys.Fs.read_text(std.path.join(std.path.parent(desk_of("x")) ?? ".", "gateway-models.json")) ?? "") ?? std.json.Value.Null))
             },
             "/v1/tunnel" => g.tunnel(mut c)?,
             "/v1/spotlight" => g.spotlight(mut c, k)?,
