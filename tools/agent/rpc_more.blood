@@ -38,8 +38,8 @@ fn shares_of(weights: [u64], total: u64) -> Vec<u64> {
     out
 }
 
-/// `get_context_breakdown`: the tokens of the last request, shared out by how
-/// long each part is, as omp's `/context` does.
+/// Before the first request, estimate the prompt and schemas already in context.
+/// Once the provider reports usage, distribute that total by category length.
 pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
     if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the talk itself, and does not say" } }
     let sizes: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -74,6 +74,13 @@ pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
         }
     }
     let used = t.mind.used()
+    if used == 0 && t.messages.len() == 1 {
+        // Use the same four-byte estimate as frame compaction. This is a
+        // display estimate only and must never increment paid usage.
+        let bytes = 0u64
+        for size in sizes { bytes += size }
+        used = (bytes + 3) / 4
+    }
     let tokens = shares_of(sizes, used)
     let rows: Vec<str> = []
     for n in 0..CONTEXT_PARTS.len() { rows.push("{\"id\":\"${CONTEXT_PARTS[n].0}\",\"label\":\"${CONTEXT_PARTS[n].1}\",\"tokens\":${tokens[n]}}") }

@@ -15,6 +15,23 @@ const hold = () => {
 };
 const ready = (c) => c.wait((f) => f.type === "ready");
 
+test("get_context_breakdown counts the prompt and tools before the first request", async (t) => {
+  const l = await lab(t, []);
+  const c = rpc(t, l);
+  await ready(c);
+  const b = await c.data("get_context_breakdown");
+  const tokens = Object.fromEntries(b.categories.map((x) => [x.id, x.tokens]));
+  assert.ok(tokens["system-prompt"] > 0);
+  assert.ok(tokens["built-in-tools"] > 0);
+  assert.equal(tokens["user-messages"], 0);
+  assert.equal(tokens["assistant-messages"], 0);
+  assert.equal(b.usedTokens, b.categories.reduce((n, x) => n + x.tokens, 0));
+  assert.equal(b.freeTokens, Math.max(0, b.contextWindow - b.usedTokens - b.autoCompactBufferTokens));
+  assert.deepEqual(await c.data("get_context_breakdown"), b);
+  assert.equal(l.asked.length, 0);
+  assert.equal(await c.close(), 0, c.errors());
+});
+
 test("get_context_breakdown shares the used tokens out by part", async (t) => {
   const l = await lab(t, [{ calls: [["bash", { command: "echo hello" }]] }, { say: "done" }]);
   const c = rpc(t, l);

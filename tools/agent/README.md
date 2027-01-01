@@ -1684,8 +1684,10 @@ Where it differs from omp, because this agent works differently:
 - `steer` goes in while a tool runs; with no tool left it starts the next turn.
 - Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
   not omp's.
-- `get_context_breakdown` shares the tokens of the last request out by omp's ten
-  categories, estimated by length. Engines that keep the talk themselves refuse it.
+- `get_context_breakdown` estimates the initial prompt and tool definitions at
+  four bytes per token. After a request it distributes the last reported usage
+  across omp's ten categories by length. The startup estimate is display-only
+  and can differ from a model tokenizer. Engines that keep the talk themselves refuse it.
 - `set_subagent_subscription` with `progress` also sends `subagent_progress`, and
   with `events` each finished message of a helper as a `subagent_event` of type
   `message_end`; what a helper is still writing is not sent.
