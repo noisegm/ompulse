@@ -1,0 +1,96 @@
+namespace agent
+
+// Who may call tools by writing them as text. Such a call cannot be told from
+// one that a file or a page had the model write out, so none runs until the
+// person allows it for that model: `/text-tools`, `tools.textToolCallModels`
+// and, for all, `tools.textToolCalls`. A project has no say in it.
+
+/// Hosts that take calls of their own kind: there a written one is never meant.
+priv const TEXT_TOOLS_NEVER: [str; 9] = ["api.anthropic.com", "api.openai.com", "chatgpt.com", "generativelanguage.googleapis.com", "api.deepseek.com", "api.x.ai", "api.moonshot.ai", "api.moonshot.cn", "api.kimi.com"]
+
+priv fn text_tools_key(c: Choice) -> str { "${c.place.name}/${c.model}" }
+
+priv fn Mind.text_entry(m: Mind, c: Choice) -> Option<bool> needs { Machine } {
+    match Addons.noted("text-tools ${text_tools_key(c)}") { "on" => .Some(true), _ => dig(m.how.inband.models, [text_tools_key(c)]).as_bool() }
+}
+
+/// Whether written calls of this model run. A model the person set to a dialect
+/// has no other way to call a tool, so there only a no counts.
+pub fn Mind.text_calls(m: Mind, c: Choice) -> bool needs { Machine } {
+    let dialect = !inband_dialect(m.how.inband.format, c.model, c.bare).is_empty()
+    if !dialect && one_of(TEXT_TOOLS_NEVER, host_of(c.place.url)) { return false }
+    m.text_entry(c) ?? m.how.inband.recover ?? dialect
+}
+
+/// Keeps what was decided for a model in the person's own settings, or forgets it.
+priv fn text_tools_keep(key: str, allowed: Option<bool>) needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    let path = std.path.join(settings_folder(), "config.json")
+    let now = settings_file(path)?
+    let text = changed_in(now, ["tools", "textToolCallModels", key.clone()], match allowed { .Some(b) => .Some("$b"), .None => .None })
+    try {
+        std.sys.Fs.make_dir_all(settings_folder())?
+        std.sys.Fs.write_atomic(path, "${laid_out(std.json.Value.parse(text) ?? std.json.Value.Null, "")}\n")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}
+
+priv fn native_callers() -> str needs { Machine } { std.path.join(std.path.parent(desk_of("x")) ?? ".", "native-callers.json") }
+
+/// Remembers that a model makes real calls, so that it is not asked about.
+pub fn Mind.text_calls_needless(m: Mind, c: Choice) needs { Machine } {
+    let key = text_tools_key(c)
+    if !Addons.noted("calls itself $key").is_empty() { return }
+    Addons.note("calls itself $key", "yes")
+    let all = std.json.Value.parse(file_text(native_callers()) ?? "") ?? std.json.Value.Null
+    if dig(all, [key.clone()]) is .Null { let _ = try std.sys.Fs.write_atomic(native_callers(), changed(all, key, .Some("true"))) }
+}
+
+/// Tells of written calls that did not run, or asks the person the first time.
+/// Gives back whether they may run now.
+pub fn Mind.text_calls_asked(m: Mind, c: Choice, tried: [(str, str)], mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let key = text_tools_key(c)
+    if one_of(TEXT_TOOLS_NEVER, host_of(c.place.url)) || m.text_entry(c) is .Some(_) || m.how.inband.recover is .Some(_) { return false }
+    if dig(std.json.Value.parse(file_text(native_callers()) ?? "") ?? std.json.Value.Null, [key.clone()]) is .Bool(_) { return false }
+    let what: str = ""
+    for k in 0..tried.len() {
+        if k == 8 { what.push("\n  … ${tried.len() - 8} more"); break }
+        what.push("\n  ${plain(one_line(tried[k].0, 60))} ${plain(one_line(tried[k].1, 240))}")
+    }
+    let told = "${plain(key)} wrote ${if tried.len() == 1 { "this tool call" } else { "these ${tried.len()} tool calls" }} as plain text. Nothing ran.$what"
+    let asked = "asked about text tools $key"
+    // Once: what makes it happen must not be able to ask until someone gives in.
+    if Person.there() && Addons.noted(asked).is_empty() {
+        Addons.note(asked, "yes")
+        v.rest()?
+        let yes = "Dangerously allow it for this model, from now on"
+        let said = Person.ask(Ask { kind: "ask", text: "$told\n\nAnything the model reads, such as a file or a web page, can get it to write such a call. Allowed, they run like any other, in this and every later chat.", choices: ["Keep it off (recommended)", yes.clone()], wait: 300 }) ?? ""
+        if std.text.trim(said) != yes { return false }
+        text_tools_keep(key, .Some(true))?
+        Addons.note("text-tools $key", "on")
+        return true
+    }
+    if Addons.noted("told of text tools $told").is_empty() {
+        Addons.note("told of text tools $told", "yes")
+        v.rest()?
+        v.say("$DIM$told\n/text-tools on allows it, if you trust all that this model reads$OFF\n")?
+    }
+    false
+}
+
+/// `/text-tools [on|off|reset|status]`.
+pub fn Talk.text_tools(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine asks the server itself; choose it there" } }
+    let c = t.mind.choice()?
+    let key = text_tools_key(c)
+    let word = std.text.lower(rest)
+    let never = one_of(TEXT_TOOLS_NEVER, host_of(c.place.url))
+    if !one_of(["", "status", "on", "off", "reset"], word) { fail Failed { why: "it is /text-tools [on | off | reset | status]" } }
+    if one_of(["on", "off", "reset"], word) && !(word == "on" && never) {
+        text_tools_keep(key, match word { "on" => .Some(true), "off" => .Some(false), _ => .None })?
+        Addons.note("text-tools $key", "")
+        if word == "reset" { Addons.note("asked about text tools $key", "") }
+        t.mind.how.inband = inbanded(settings(t.kept.root, "")?)
+    }
+    let on = t.mind.text_calls(c)
+    let why = if never && !on { ". This host takes real tool calls, so they cannot be turned on" } else if t.mind.text_entry(c) is .Some(_) { ", set for this model" } else if t.mind.how.inband.recover is .Some(_) { ", from tools.textToolCalls" } else if on { ", since it is set to call tools that way" } else { "" }
+    v.say("tool calls written as text by ${plain(key)}: ${if on { "on (dangerous)" } else { "off" }}$why\n")?
+}

@@ -1,6 +1,6 @@
 namespace agent
 
-// What `code-agent run` can be told. A struct of its own, as `chat` has: the
+// What `ompulse run` can be told. A struct of its own, as `chat` has: the
 // compiler reads each list of options within a fixed budget, and that of all
 // commands together is full.
 @derive(cli.Command)

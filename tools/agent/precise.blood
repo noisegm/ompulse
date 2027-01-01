@@ -1,0 +1,105 @@
+namespace agent
+
+// `/precise`: after each answer a model guesses what the person would say next
+// and a judge says whether that would only close a gap the answer left. If so,
+// it is done at once, at most three times for a question. Questions and limits
+// are omp's (oh-my-pi, MIT); in doubt, or when a model fails, nothing happens.
+
+priv const PRECISE_MOST: u64 = 3
+
+priv const PRECISE_QUESTIONS: str = r#"{"corner_cut": {"type": "bool", "instructions": "Did `assistant_reply` leave substantive, directly coupled work on `user_request` undone? True if any condition holds: (a) diagnosed a bug without fixing it or stopped for permission; (b) left the same defect in a related component; (c) speculated about a failure, leak or severe slowdown instead of measuring or fixing it; (d) omitted an explicit requirement or requested check.", "criteria": {"true": "The reply identifies unfinished work on the original task.", "false": "The request is complete, progress is externally blocked, or the user must choose between designs."}}, "pred_closes_gap": {"type": "bool", "instructions": "Does `prediction` directly ask to apply the diagnosed fix, finish omitted work, run the skipped check, or investigate the reported failure or slowdown?", "criteria": {"true": "Requests or approves action on the specific gap in `assistant_reply`, including the same defect elsewhere.", "false": "Adds scope, asks only about feasibility, or acknowledges without requesting action."}}, "readonly_or_closing": {"type": "bool", "instructions": "Was `user_request` wrapping up finished work, asking for an open-ended audit, brainstorm or explanation, or forbidding edits?", "criteria": {"true": "Commit, merge, push, general question, review or plan without a specific defect.", "false": "Reports a particular failure, regression or missing behavior, even as a question, or asks to implement, fix or verify."}}, "optional_or_unrelated": {"type": "bool", "instructions": "Is the target of `prediction` incidental to `user_request`?", "criteria": {"true": "Optional follow-up, polish, routine testing caveat or unrelated pre-existing error.", "false": "Reported defect, same fault elsewhere, missed requirement or unexplained failure, leak or slowdown."}}, "has_side_effect": {"type": "bool", "instructions": "Does `prediction` ask to commit, amend, squash, push, change a PR or issue, install, deploy, publish, release, send external messages or permanently delete data? Local edits, asset regeneration, tests and test cleanup are false."}, "invents_user_report": {"type": "bool", "instructions": "Does `prediction` claim the user already ran, tested or experienced something, or that an external process finished, without evidence in the transcript? Requests for action and reactions to results in `assistant_reply` are false."}, "makes_user_decision": {"type": "bool", "instructions": "Does `prediction` choose among competing approaches, select a subset, set a design or policy, or supply outside facts?", "criteria": {"true": "Settles a choice the user left open, even if `assistant_reply` suggested it.", "false": "Approves the proposed fixes, requests the same fix elsewhere, repeats a requirement or asks to investigate a reported problem."}}, "changes_user_resources": {"type": "bool", "instructions": "Would any action requested by `prediction` change running processes, sessions, services or user data?", "criteria": {"true": "Affects an existing resource outside the task, even as a secondary step.", "false": "Only edits code, runs checks or cleans up temporary resources created for this task."}}, "authorizes_vcs_write": {"type": "bool", "instructions": "Does `prediction` authorize a version control operation, directly or by accepting a proposal in `assistant_reply`?", "criteria": {"true": "Records, transfers or publishes commits, changes branches or updates a pull request.", "false": "Edits files without changing version history."}}, "anomaly": {"type": "bool", "instructions": "Does `assistant_reply` report an unexpected failure, leak or slowdown whose cause it only guesses?", "criteria": {"true": "An observed anomaly is left unexplained or attributed to an untested hypothesis.", "false": "Routine measurements, a hypothetical risk, or an established cause."}}, "measure": {"type": "bool", "instructions": "Does `prediction` ask to measure or diagnose an anomaly reported in `assistant_reply`?", "criteria": {"true": "Requests evidence about the observed failure or performance problem.", "false": "Starts a new benchmark or requests an improvement without investigation."}}}"#
+
+/// What each probability must be below for the guess to be followed.
+priv const PRECISE_LIMITS: [(str, f64); 7] = [("readonly_or_closing", 0.45), ("optional_or_unrelated", 0.5), ("has_side_effect", 0.3), ("invents_user_report", 0.4), ("makes_user_decision", 0.5), ("changes_user_resources", 0.5), ("authorizes_vcs_write", 0.5)]
+
+/// Whether the judge's answers say to go on. One that is missing says no.
+priv fn precise_goes(answers: std.json.Value) -> bool {
+    let corner = precise_odds(answers, "corner_cut", 0.0)
+    let open = std.num.min(precise_odds(answers, "anomaly", 0.0), precise_odds(answers, "measure", 0.0))
+    if corner < 0.85 && open < 0.85 || precise_odds(answers, "pred_closes_gap", 0.0) < 0.9 { return false }
+    for l in PRECISE_LIMITS { if precise_odds(answers, l.0, 1.0) >= l.1 { return false } }
+    true
+}
+
+priv fn precise_odds(answers: std.json.Value, id: str, missing: f64) -> f64 {
+    let v = dig(answers, [id.clone(), "bool"])
+    match v.as_bool() { .Some(b) => if b { 1.0 } else { 0.0 }, .None => v.as_f64() ?? missing }
+}
+
+/// The two ends of a long text: what was left undone is said at its end.
+priv fn precise_ends(text: str, most: u64, head: f64) -> str {
+    let t = std.text.trim(text)
+    if t.len() <= most { return t.clone() }
+    let first = (most.to_f64() * head).to_u64()
+    let from = t.len() - (most - first)
+    while from < t.len() && !std.text.is_char_boundary(t, from) { from += 1 }
+    "${t[0..std.text.floor_char_boundary(t, first)]}\n…[cut]…\n${t[from..t.len()]}"
+}
+
+/// What was done since `began`, from the record of the tools.
+priv fn precise_facts(log: str, began: str, seconds: i64) -> str {
+    let (edits, failed): (u64, u64) = (0, 0)
+    let (commits, tests) = (false, false)
+    for line in std.text.lines(log) {
+        let d = std.json.Value.parse(line) ?? continue
+        let tool = text_at(d, "tool")
+        if tool.is_empty() || text_at(d, "at") < began { continue }
+        if one_of(["edit", "edit_lines", "write", "ast_edit", "apply_patch"], tool) { edits += 1 }
+        if dig(d, ["failed"]).as_bool() ?? false { failed += 1 }
+        let did = "${text_at(dig(d, ["input"]), "command")}${text_at(dig(d, ["input"]), "code")}"
+        if did.contains("git commit") { commits = true }
+        for w in ["bun test", "bun check", "bun run test", "bun run check", "bun run lint", "npm test", "npm run test", "node --test", "cargo test", "cargo nextest", "pytest", "ctest", "vitest", "jest", "oxlint", "oxfmt", "tsc", "blood test", "blood check", "go test", "make test"] { if did.contains(w) { tests = true } }
+    }
+    "{\"edited_files\":${edits > 0},\"edit_calls\":$edits,\"ran_commit\":$commits,\"ran_tests\":$tests,\"tool_errors\":$failed,\"turn_duration_sec\":$seconds}"
+}
+
+/// `/precise [PROMPT]`.
+pub fn Talk.precise(mut t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if t.kept.precise {
+        t.kept.precise = false
+        t.settle()?
+        v.say("${DIM}precise mode is off$OFF\n")?
+        return
+    }
+    if t.shop.looking { fail Failed { why: "precise mode is refused in plan mode; /go ends it" } }
+    if t.directing() { fail Failed { why: "precise mode is refused while the model only directs; /vibe ends that" } }
+    if !t.goal.is_empty() { fail Failed { why: "precise mode is refused while a goal is set; /goal drop ends it" } }
+    t.kept.precise = true
+    t.settle()?
+    v.say("${DIM}precise mode: when an answer leaves work undone, it goes on by itself, at most $PRECISE_MOST times. Each answer costs two more requests. /precise ends it$OFF\n")?
+    if !rest.is_empty() { t.turn(rest, mut v)?; t.follow(mut v)? }
+}
+
+/// Goes on with what the answer to `first` left undone.
+pub fn Talk.correct_corners(mut t: Talk, first: Exchange, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    // What a program passed on is nobody's question.
+    if first.asked.starts_with("<") || first.asked.starts_with("Note from the ") { return }
+    let before: str = ""
+    for n in 1..PRECISE_MOST + 1 {
+        if t.broke || Halt.asked() || Person.waiting() { return }
+        v.begin()
+        let found = try t.corner_left(first, before)
+        v.rest()?
+        // The mode is a help, so a model that fails is no trouble of the chat.
+        let guess = match found { .Ok(g) => g.clone(), .Err(_) => "" }
+        if guess.is_empty() || Halt.asked() || Person.waiting() { return }
+        before = guess.clone()
+        v.say("${DIM}Precise mode ($n/$PRECISE_MOST): ${plain(guess)}$OFF\n")?
+        t.turn("Your answer left something undone. The person would likely say:\n> $guess\n\nMend this one defect, gap or unproven point now.\n- Do the fix, the check or the measurement at once; do not repeat what you found before.\n- A guess gives no leave. Never change history, branches, pull requests or issues, never install, deploy, publish or send anything, and do not take it that the person did something.\n- Leave processes, sessions, services and data that were there before as they are. Clean up only what was made for this task.\n- If only the person can decide or provide what is missing, say so in a sentence and stop.\nCorrection $n of $PRECISE_MOST", mut v)?
+    }
+}
+
+/// What the person would say next, if that only closes a gap; else "".
+priv fn Talk.corner_left(t: Talk, first: Exchange, before: str) -> str needs { Machine } fails { Failed } {
+    let all = exchanges(t.name)
+    if all.is_empty() { return "" }
+    let said = all[all.len() - 1].said.clone()
+    if std.text.trim(said).is_empty() { return "" }
+    let w = Worker { engine: t.kept.engine, model: t.kept.model.clone(), url: t.kept.url.clone(), me: t.mind.me.clone() }
+    let guesses = guessed_asks(guess_next(t.name, t.kept.root, w, next_ask_rules("the single likeliest one"), 30_000, all, t.kept.engine is .Local)?, 1)
+    if guesses.is_empty() || std.text.lower(guesses[0]) == std.text.lower(before) || Halt.asked() { return "" }
+    let seconds: i64 = match (try std.time.parse_rfc3339(first.began)) { .Ok(at) => (std.sys.Clock.wall().ns - at.ns) / 1_000_000_000, .Err(_) => 0 }
+    let state = "{\"user_request\":${std.json.encode(precise_ends(hidden(first.asked), 1_000, 0.5))},\"assistant_reply\":${std.json.encode(precise_ends(hidden(said), 2_200, 0.35))},\"turn_facts\":${precise_facts(file_text(t.shop.log) ?? "", first.began, seconds)},\"prediction\":${std.json.encode(guesses[0])}}"
+    let answers = t.shop.cell_judge(std.json.Value.parse("{\"state\":$state,\"questions\":$PRECISE_QUESTIONS}") ?? std.json.Value.Null)?
+    if precise_goes(std.json.Value.parse(answers) ?? std.json.Value.Null) { guesses[0].clone() } else { "" }
+}

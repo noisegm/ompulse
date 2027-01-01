@@ -15,7 +15,7 @@ def targets():
     for file in VERSIONS.iterdir():
         if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', file.name):
             yield file, 'omp-'+file.name
-    for name in ['blood-agent', 'code-agent']:
+    for name in ['blood-agent', 'ompulse']:
         yield AGENTS/name, name
 
 

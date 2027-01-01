@@ -1,19 +1,17 @@
-# agent
+# ompulse
 
 Does one coding task in a private copy of a folder, checks the result itself,
 and leaves a diff for you to review. Or talks with you while it works in the
 folder itself, as omp does.
 
-    agent run --check "npm test" "Fix the date parser"
-    agent chat
-    agent review --base main
+    ompulse run --check "npm test" "Fix the date parser"
+    ompulse chat
+    ompulse review --base main
 
 It needs [`checkout`](https://github.com/noisegm/blood-issues) and [`code-index`](../code-index) on the
 `PATH`. The index is included. Install Blood Issues for checkout support.
 
-    blood build -o agent
-
-Cursor also has a program named `agent`, so ours is installed as `code-agent`.
+    blood build -o ompulse
 
 ### Change the running Blood Chat display
 
@@ -71,7 +69,7 @@ Offsets count UTF-16 units in the original unwrapped draft. The Agent
 handles structured edits, selections, undo and redo in its editor. Submission
 is separate. The send operation requires an empty, ready composer.
 
-Use `TERN_TSP=0 code-agent chat` to keep the conversation in terminal text
+Use `TERN_TSP=0 ompulse chat` to keep the conversation in terminal text
 for that session. For the integration tests, set `BTERM` to the absolute
 path of Blood Chat's `bterm` binary, `BINDIR` to its containing directory
 and `AGENT_BIN` to the Agent binary. Run
@@ -119,7 +117,7 @@ It requires the existing, supported OMP/Blood guard installation.
 
 Deploy the resulting launch, shop.py and shop.sb together beside guard.py
 in the private guard directory. The managed wrappers invoke launch with
-blood-agent or code-agent followed by the original arguments. Refresh the
+blood-agent or ompulse followed by the original arguments. Refresh the
 matching engine image with the original guard before switching wrappers.
 Keep guard.py, the policy marker, the run directory and the original TLS
 relay intact. This companion does not change other OMP applications.
@@ -170,7 +168,7 @@ apply it. The claim is direct: a project that wants its claims made through a
 script of its own should have that script claim, and get the task as words.
 
 A run that stopped early, say at a usage limit, goes on in the same checkout
-with `agent resume NAME`. `--engine`, `--model` and
+with `ompulse resume NAME`. `--engine`, `--model` and
 `--url` go on with another model, which is told the whole task.
 
 In a Tern tab the run shows on the tab while it works, and lands in Tern's
@@ -183,8 +181,8 @@ the same, with a notification only after more than 10 seconds.
 Treat starting an agent as running project code. From a trusted directory with
 a trusted executable and search path, inspect the target first.
 
-    code-agent project --dir /path/to/clone
-    code-agent project --dir /path/to/clone --next
+    ompulse project --dir /path/to/clone
+    ompulse project --dir /path/to/clone --next
 
 The first command lists potential launch files from the target up to its Git
 boundary without starting a provider, Git, MCP or the extension host. It flags
@@ -210,6 +208,29 @@ not sandbox arbitrary commands, provider programs or the credentials of the
 parent process. Keep write credentials out of untrusted checkouts and review
 their diffs before applying or posting anything.
 
+`ompulse chat --untrusted-project` is for reading someone else's project
+yourself. The project's settings, guides, skills, sayings, extensions, packs,
+servers, hooks and shell environment are left out, and `/trust` refuses; what
+you set up for yourself still works. It holds for that start only: a chat
+resumed without the flag asks about the project as usual. Commands the model
+runs are held by the same rules as in any other chat, no stricter ones.
+
+## Work beside the talk, and rules from a complaint
+
+- `/tan TASK` starts a helper that knows the talk so far and works on TASK while
+  you go on, also in the middle of an answer. You are told when it has finished.
+  The model in the chat is not. `/crew NAME` shows what it did. Files it changes
+  stay in a copy until you say `/crew apply NAME`.
+- `/omfg COMPLAINT` has the model write a rule that would have stopped what you
+  complain of. It is tried on the talk and rewritten up to twice when it does not
+  match. Nothing is kept until you choose: for all projects, for this one
+  (`.agent/config.json`), or not at all. Kept rules are in `watch`, below.
+
+`ompulse config set` takes every omp setting, but 26 have no effect here yet:
+the automatic limit resets, `spotlight.experiment.*`, some of `mnemopi.*` and a
+few more. Setting one says so, and so does each start while it is in a file,
+with the setting to use instead where there is one.
+
 ## Read a local knowledge snapshot
 
 Use the loopback URL printed by your trusted `blood-knowledge` launcher as
@@ -217,8 +238,8 @@ Use the loopback URL printed by your trusted `blood-knowledge` launcher as
 logs. Agent reads directly in Blood. Set `BLOOD_KNOWLEDGE_BIN` only to
 request the trusted external helper by absolute path.
 
-    code-agent knowledge
-    code-agent knowledge /guide/operator-handbook
+    ompulse knowledge
+    ompulse knowledge /guide/operator-handbook
 
 The first command lists the published routes. The second reads a page if
 the operator included it. The reader checks the working directory against
@@ -258,9 +279,9 @@ project request. A key alone cannot guarantee a cache hit.
 
 ## Chat
 
-Run `code-agent` with no arguments in a terminal to open a chat in the current
+Run `ompulse` with no arguments in a terminal to open a chat in the current
 folder. Input and output must both be terminals. Scripts still need an explicit
-command such as `code-agent chat`.
+command such as `ompulse chat`.
 
 In the Blood Terminal composer, Tab or a click fills a command or file
 reference. The agent remembers up to 64 eligible picks in memory for this
@@ -274,7 +295,7 @@ In a plain terminal without a configured provider, press Enter to connect later
 or select a provider and model now. If the selected provider has models in
 your local configuration, you can choose an enabled model by number or type
 a name. Building this list makes no provider request. Type `skip` to skip
-all remaining questions. `code-agent setup` offers additional choices for
+all remaining questions. `ompulse setup` offers additional choices for
 symbols, the input line and colors. The local Ollama option uses a model you
 already have installed. Use `/model ollama/NAME` with a name from `ollama list`.
 The chat keeps an unsent draft in the editor if credentials are missing.
@@ -311,7 +332,7 @@ and cycles through the list. Enter runs the command on the input line.
 `/model` and `/plan` show the current selection in the suggestions. A narrow
 terminal shows names alone.
 
-`agent chat [DIR]` changes the files in DIR directly, so commit first what you
+`ompulse chat [DIR]` changes the files in DIR directly, so commit first what you
 do not want touched. It has the same tools and the same limits as a run; see
 [What it may do](#what-it-may-do).
 
@@ -341,8 +362,13 @@ the cost.
 | `/back 2`, `/tree`      | Goes on from before question 2 in a copy; goes to any point, in any branch                                                  |
 | `/compact`, `/handoff`  | Sums up what was said; a new chat that starts from a summary                                                                |
 | `/shell`, `/dictate`    | A shell with the limits the model has; speech, put into the line; `chat.dictate` names a program that does all of it        |
-| `/worktree NAME`        | Goes on in a checkout of its own, as `agent chat --worktree NAME` does from the start                                       |
+| `/worktree NAME`        | Goes on in a checkout of its own, as `ompulse chat --worktree NAME` does from the start                                       |
 | `/fast`, `/slow`        | Sooner for more money, later for less, where the server has that; `/sampling temperature=0.2`                               |
+| `/precise`              | Goes on by itself when an answer leaves work undone, at most three times; again ends it                                     |
+| `/trace`                | This chat as a page in your browser: each question, its tools on a line of time, what went in and came out                  |
+| `/add-dir`, `/dirs`     | Lets the tools change another folder too; lists them; `/remove-dir` takes one away                                          |
+| `/ratchet GOAL`         | Builds a test for one use of a model in your project and improves it, change by change                                      |
+| `/changelog`            | What is new in this program: the last entry, `last 3` or `full`                                                             |
 | `/help`                 | All of them                                                                                                                 |
 
 When the model's memory is nearly full, the older part of the talk is summed up
@@ -368,23 +394,23 @@ chat that is resumed starts counting anew.
   instructions, and `APPEND_SYSTEM.md` adds to them. `{root}`, `{folder}`,
   `{system}` and `{home}` are filled in. A `SYSTEM_TEMPLATE.md` in the same
   places does the same, filled as a [template](#system-prompt-templates).
-  `agent rules` prints what a chat here would start with.
+  `ompulse rules` prints what a chat here would start with.
 
-`agent skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
+`ompulse skill add FOLDER-OR-GIT-ADDRESS [NAME]` copies skills into yours. With
 `chat.manage_skills` the model may write some itself, and change only those.
 
 A registry of your own is a folder, a Git repository, or a web address serving
 the same files (read only). The `--registry` flag takes precedence over
 `skills.registry_url`, followed by omp’s `skills.registryUrl` setting.
 
-    agent skill publish [FOLDER] [--scope WHO] [--tag T] [--dry-run]
-    agent skill version major|minor|patch|1.2.3 [FOLDER]
-    agent skill search WORDS    agent skill info NAME
-    agent skill install [NAME@^1.0.0] [-g] [-y]
-    agent skill update [NAME]   agent skill uninstall NAME
-    agent skill tag NAME@1.0.0 stable
-    agent skill yank NAME@1.0.0 [--undo]
-    agent skill deprecate NAME@1.0.0 why [--undo]
+    ompulse skill publish [FOLDER] [--scope WHO] [--tag T] [--dry-run]
+    ompulse skill version major|minor|patch|1.2.3 [FOLDER]
+    ompulse skill search WORDS    agent skill info NAME
+    ompulse skill install [NAME@^1.0.0] [-g] [-y]
+    ompulse skill update [NAME]   agent skill uninstall NAME
+    ompulse skill tag NAME@1.0.0 stable
+    ompulse skill yank NAME@1.0.0 [--undo]
+    ompulse skill deprecate NAME@1.0.0 why [--undo]
 
 `install` writes `skills.json` and `skills.lock.json`, checks each version
 against its published sum, and wants `-y` for one that ships scripts. `publish`
@@ -411,7 +437,7 @@ deterministic gzip tarball with a SHA-512 integrity header. Hidden files,
 links and `node_modules` are excluded. Only publish from a dedicated
 directory whose contents you have reviewed.
 
-    agent skill publish ./pdf-tools --scope alice --dry-run --registry https://skills.omp.sh
+    ompulse skill publish ./pdf-tools --scope alice --dry-run --registry https://skills.omp.sh
 
 For an actual upload, remove `--dry-run` and set `SKILLS_TOKEN` for the
 official origin. A mirror configured in your own `skills.registryUrl`
@@ -420,9 +446,9 @@ The account client handles official publishing without a token, tag changes
 and account administration. Setting `OMP_BIN` requests that client for
 official reads, installs and uploads.
 
-    agent skill search "pdf" --sort downloads --json --registry https://skills.omp.sh
-    agent skill info @alice/pdf-tools@^1.2.0 --json --registry https://skills.omp.sh
-    agent skill install @alice/pdf-tools --registry https://skills.omp.sh
+    ompulse skill search "pdf" --sort downloads --json --registry https://skills.omp.sh
+    ompulse skill info @alice/pdf-tools@^1.2.0 --json --registry https://skills.omp.sh
+    ompulse skill install @alice/pdf-tools --registry https://skills.omp.sh
 
 Skillshare search defaults to relevance and also accepts `--sort downloads`
 and `--sort recent`. Select a release by exact version, distribution tag or
@@ -431,14 +457,14 @@ version record. Without one it returns the package metadata.
 
 ### Settings
 
-`agent config` prints them, `agent config chat.think high` changes one. They are
+`ompulse config` prints them, `ompulse config chat.think high` changes one. They are
 in `~/.config/agent/config.json`; `--profile deep` puts `profiles/deep.json` over
 them. A project's own `.agent/config.json` may only set how it works and what is
 forbidden, never what is allowed.
 
 |                                                             |                                                                       |
 | ----------------------------------------------------------- | --------------------------------------------------------------------- |
-| `chat.engine`, `model`, `url`, `think`, `budget`, `network` | As the options of `agent chat`                                        |
+| `chat.engine`, `model`, `url`, `think`, `budget`, `network` | As the options of `ompulse chat`                                        |
 | `chat.approve`                                              | Ask you before `changes`, `always`, or `never` (the usual)            |
 | `allow`, `ask`, `deny`                                      | Commands, such as `["git push *"]`                                    |
 | `chat.fallback`                                             | Models to try when one cannot answer                                  |
@@ -625,7 +651,7 @@ the keyless services of Exa, Parallel, Firecrawl and Keenable, unless
 list, kept to as it stands), `web.exclude`, `web.timeout` (seconds), `web.model`
 (for `anthropic`), `searxng.token`, `searxng.basicUsername`,
 `searxng.basicPassword`, `searxng.categories`, `engines`, `language`,
-`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `agent search
+`safesearch`, `exa.enabled`, `exa.searchMode`, `exa.searchDelayMs`. `ompulse search
 "words" --provider exa` tries one. Pages are read here; `web.fetch` (`native`,
 `firecrawl`, `jina`) has another read them, which then sees their addresses, and
 `fetch.enabled: false` reads none.
@@ -682,7 +708,7 @@ the model as a placeholder such as `$$DBPASS_3P8W5JH1TK2Q:M$$`, and is put back
 in a tool call before it runs. Unlike omp, the saved chat, the record and a share
 keep the placeholder, and so does your screen.
 
-Saved secrets are those of `agent secrets` and those named at a paste, in the
+Saved secrets are those of `ompulse secrets` and those named at a paste, in the
 keychain (or, on Linux, in files only you can read). The person who is asked,
 your hooks, extensions and the log see placeholders too. `/commit` leaves out a
 file whose change holds a secret.
@@ -716,11 +742,11 @@ With `ready` the model waits for a line or a port, and `notify` tells it lines
 that fit a pattern, also while the chat waits for you, which then costs a
 request. From outside, with the same limits as in the chat:
 
-    agent ps [--all] [--json] [--plain]   what goes on here, or in all projects
-    agent ps info|stop|kill|restart NAME
-    agent ps logs NAME [-f] [--head] [-n 50] [--grep PATTERN]
-    agent ps send NAME 'text\n' | --signal SIGINT
-    agent ps mode NAME persist|session|detached
+    ompulse ps [--all] [--json] [--plain]   what goes on here, or in all projects
+    ompulse ps info|stop|kill|restart NAME
+    ompulse ps logs NAME [-f] [--head] [-n 50] [--grep PATTERN]
+    ompulse ps send NAME 'text\n' | --signal SIGINT
+    ompulse ps mode NAME persist|session|detached
 
 After the computer restarts nothing is started again.
 
@@ -728,7 +754,7 @@ A command the model starts with `terminal` gets your screen and keyboard until i
 ends: a password prompt, an editor, a program that asks. Ctrl-] stops it. What you
 type is not kept, but the model sees what the program prints.
 
-`agent ssh add HOST` lets the model run commands there with your own `ssh`. The
+`ompulse ssh add HOST` lets the model run commands there with your own `ssh`. The
 limits of this computer do not hold on that one. omp's `ssh add NAME --host
 ADDRESS --user --port --key --desc` and `ssh list --json` work too; hosts are
 kept in your own settings only, never in a project's (`--scope project` is
@@ -742,7 +768,7 @@ servers stay off at launch. Run `/trust` to review their definitions before
 allowing them. An unchanged, previously saved decision still applies.
 
 The tools have the settings of omp, under its names, such as
-`agent config bash.gitGuard true`:
+`ompulse config bash.gitGuard true`:
 
 - `edit.mode` is `sloppy` unless set: blocks of text to find and replace in an
   `input`. `replace`, `patch`, `apply_patch`, `hashline`, `magic` (the change is
@@ -751,7 +777,7 @@ The tools have the settings of omp, under its names, such as
   the others; `edit.modelVariants` picks by model. The old `{path, old, new}` is taken
   in every mode. A near text is found (`edit.fuzzyMatch`, `fuzzyThreshold`), and
   generated files and lockfiles are not edited; the person can allow it with
-  `agent config edit.blockAutoGenerated false`.
+  `ompulse config edit.blockAutoGenerated false`.
 - `edit.streamingAbort` checks an edit while its call is still arriving (the file,
   the tag, the line numbers, the text to find) and stops it there.
   `edit.autoRepair.enabled` has the `smol` model mend a change that stops a file
@@ -788,12 +814,36 @@ The tools have the settings of omp, under its names, such as
   dialects (`hermes`, `qwen3`, `glm`, `kimi`, `xml`, `anthropic`, `deepseek`,
   `harmony`, `gemini`, `gemma`, `minimax`); a model with `supportsTools: false` in
   `models` gets this by itself. A result such a model makes up ends its turn
-  (`tools.abortOnFabricatedResult`). A DeepSeek, Kimi or Qwen model that writes a
-  call as words has it run (`tools.textToolCalls`), and so is an edit written in
-  the reply (`edit.recoverInlineEdits`). Such a call passes the
-  same approval, plan and sandbox checks as any. One in a code fence, a quoted
-  line, backticks or after a quotation mark is not run; a model that repeats a
-  call bare from a file or page still has it run.
+  (`tools.abortOnFabricatedResult`), and an edit written in the reply is made
+  (`edit.recoverInlineEdits`).
+- Any other model that writes a call as words, as DeepSeek, Kimi and Qwen models
+  do at times, does not have it run until you allow it: what it reads, such as a
+  file or a web page, can get it to write one. At a terminal you are asked once
+  for each model. `/text-tools on`, `off` and `reset` decide for the model you
+  talk to (`tools.textToolCallModels`), `tools.textToolCalls` for all; a project's
+  settings have no say. A call that runs passes the same approval, plan and
+  sandbox checks as any. One in a code fence, a quoted line, backticks or after a
+  quotation mark is never run. Hosts that take real calls, such as Anthropic's and
+  OpenAI's, never have a written one run.
+- `/precise` guesses after each answer what you would say next, and a judge (the
+  `judge` role, else the chat's model) says whether that only closes a gap the
+  answer left. If so, it is done at once. It does not go on for anything that is
+  yours to decide, or that commits, pushes, sends or deletes. Each answer costs
+  two more requests. It cannot be on with plan mode, `/vibe` or a goal.
+- `/trace` writes `trace.html` into the chat's folder and opens it. It shows the
+  chat as it was then; call it again for what came after. Nothing is served.
+- `/dose cheese*0.5` or `/dose L43N1087+0.2` sends neuron doses (`steering`) to a
+  model whose entry in `models` has `supportsDoses`; `dosePresets` there names your
+  own. `/dose off` ends it, and so does another model.
+- `/ratchet` needs helpers (`--helpers 3`). It gives cells of `eval` the global
+  `ratchet(FLOW)`, and the model a guide: you answer one set of questions and
+  approve the cases, the grader and the plan, and then it changes one thing a
+  round and keeps it only if cases that were held out gain too. All is kept in
+  `.omp/ratchet/FLOW`, as omp keeps it, so either can go on with it.
+  `ratchet.enabled` has it in every chat. Without a person nothing is approved.
+  What was written to a model's cache is priced as sent.
+- `/changelog` reads the history of the folder this program was built from, so a
+  copy without that folder has none to show.
 - `read` gives 300 lines (`read.defaultLimit`), numbered unless
   `read.lineNumbers` is false. omp leaves the numbers off.
 - `web_search` takes `recency`, `max_tokens`, `temperature` and
@@ -895,14 +945,14 @@ The tools have the settings of omp, under its names, such as
 
 ### Everyday commands
 
-    agent setup                          at a terminal, the first-run steps; else what is installed
-    agent setup python|speech [-c]       what that needs; speech fetches the model that listens
-    agent update [FOLDER]                pulls the source and builds it in place
-    agent completions zsh                for your shell
-    agent schedule add news --say "What changed?" --at 07:30     or --every 60
-    agent shell                          a shell with the limits of the model
-    agent try code_grep '{"pattern": "main"}'       one tool, which only looks
-    agent debug [CHAT]                   where the time went
+    ompulse setup                          at a terminal, the first-run steps; else what is installed
+    ompulse setup python|speech [-c]       what that needs; speech fetches the model that listens
+    ompulse update [FOLDER]                pulls the source and builds it in place
+    ompulse completions zsh                for your shell
+    ompulse schedule add news --say "What changed?" --at 07:30     or --every 60
+    ompulse shell                          a shell with the limits of the model
+    ompulse try code_grep '{"pattern": "main"}'       one tool, which only looks
+    ompulse debug [CHAT]                   where the time went
 
 A schedule is started by launchd on a Mac and by cron on Linux.
 
@@ -949,31 +999,31 @@ Two clouds serve Claude under their own sign-in:
 
 They were tried against stand-ins that check the signature, not the real clouds.
 
-    agent models [PART]              what can be used now, local servers included
-    agent login claude|codex|omp     sign in with a plan, through that program, which keeps
+    ompulse models [PART]              what can be used now, local servers included
+    ompulse login claude|codex|omp     sign in with a plan, through that program, which keeps
                                      the login; also `vertex` and `bedrock`, `/login` in a
-                                     chat, and `agent logout`
-    agent login omp:anthropic        open a specific provider’s login in omp
-    agent login openrouter           get a key from OpenRouter in the browser (PKCE); a
-                                     key of your own: `agent key add openrouter`
-    agent login                      choose by number, provider or client name at a terminal
+                                     chat, and `ompulse logout`
+    ompulse login omp:anthropic        open a specific provider’s login in omp
+    ompulse login openrouter           get a key from OpenRouter in the browser (PKCE); a
+                                     key of your own: `ompulse key add openrouter`
+    ompulse login                      choose by number, provider or client name at a terminal
                                      redirect output for account and key status
-    agent key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
+    ompulse key add anthropic [NAME]   store a key in the login keychain; NAME adds one more,
                                      used when the first is used up
-    agent stats [--days 7] [--json]  what was used, by model and day
-    agent stats --serve              the same as a page on this computer
-    agent bench MODEL...             speed, cache and cost for each
-    agent if-bench MODEL...          how long each follows growing instructions
-    agent wm-bench MODEL...          how much each keeps in mind
-    agent size-bench MODEL...        what each knows by heart, beside a 1.5B model
-    agent count FILE --model M       tokens, as the model's server counts them
+    ompulse stats [--days 7] [--json]  what was used, by model and day
+    ompulse stats --serve              the same as a page on this computer
+    ompulse bench MODEL...             speed, cache and cost for each
+    ompulse if-bench MODEL...          how long each follows growing instructions
+    ompulse wm-bench MODEL...          how much each keeps in mind
+    ompulse size-bench MODEL...        what each knows by heart, beside a 1.5B model
+    ompulse count FILE --model M       tokens, as the model's server counts them
 
 In chat, type `/login` or `/logout` and filter by provider or client name.
 Use the arrow keys and Enter to choose. Esc clears a filter or closes the
 list. “Installed” refers to the local client. The picker checks for a stored
 OAuth session locally and contacts no provider. Vendor subscriptions stay
 with their client. For example, after signing in to Codex, run
-`agent chat --engine codex`. If a configured default needs browser sign-in, open
+`ompulse chat --engine codex`. If a configured default needs browser sign-in, open
 `agent` at a terminal and use `/login` before sending a message.
 
 For a provider that supports OAuth discovery, dynamic client registration and
@@ -989,12 +1039,12 @@ scopes. The client must allow a loopback callback at `/callback`. Set
 
     {"providers":{"plan":{"url":"https://llm.example/v1","oauth":{"issuer":"https://login.example","client_id":"your-public-id","scope":"inference offline_access"}}}}
 
-Run `agent login plan`, authorize the connection in the browser and try
-`agent models plan`. Agent keeps the session under the provider name and
+Run `ompulse login plan`, authorize the connection in the browser and try
+`ompulse models plan`. Agent keeps the session under the provider name and
 URL, renews the access token before it expires and sends a bearer token on
-model requests. `agent logout plan` removes that local session. Providers
+model requests. `ompulse logout plan` removes that local session. Providers
 with proprietary subscription flows can still use their own CLI or
-`agent login omp:PROVIDER` and `--engine omp`.
+`ompulse login omp:PROVIDER` and `--engine omp`.
 
 A key comes from the provider's own variable (`$ANTHROPIC_API_KEY`), its
 `key_command`, or the keychain. `$AGENT_API_KEY` goes only to a server given by
@@ -1022,14 +1072,14 @@ that Claude declines goes to the model Anthropic picks instead; `"request":
 
 `/collab` shares the chat you are in. It shows two links and a code for a phone:
 one link to work along, one that only looks. A guest opens it in a browser, or
-with `agent join LINK`; `/join LINK` does that from inside a chat.
+with `ompulse join LINK`; `/join LINK` does that from inside a chat.
 
     /collab [view] [RELAY]           share; `view` gives only the link that looks
     /collab status|stop|list         who is there; end it; what else is shared
-    agent collab list [--json]       every shared chat of this computer, without links
-    agent collab link ID [--view]    the link of one
-    agent relay [--bind ADDRESS]     a meeting place for chats of several computers
-    agent stream [--title TEXT]      show every chat started in this folder, to look at
+    ompulse collab list [--json]       every shared chat of this computer, without links
+    ompulse collab link ID [--view]    the link of one
+    ompulse relay [--bind ADDRESS]     a meeting place for chats of several computers
+    ompulse stream [--title TEXT]      show every chat started in this folder, to look at
 
 Guests see all that was said and what comes: answers, thoughts, tools and the
 helpers. Who has the whole link may ask, stop the agent, answer its questions,
@@ -1049,7 +1099,7 @@ public relay.
 `collab.name` is what others call you. A new link comes with `/new` and with
 every other chat.
 
-`agent stream` is for an audience: they see what your terminal shows, and talk
+`ompulse stream` is for an audience: they see what your terminal shows, and talk
 with each other and with you, but cannot write into a chat. Keys, values from
 `.env` files, and lines that give a value to something named like a secret are
 hidden, as is what fits a pattern in `stream.hide`. A secret it has never seen
@@ -1057,15 +1107,15 @@ the like of is shown.
 
 #### The gateway
 
-`agent gateway` lets other programs use your models without ever seeing a key.
+`ompulse gateway` lets other programs use your models without ever seeing a key.
 It listens on `http://127.0.0.1:4000` and speaks as OpenAI and Anthropic do:
 
-    agent gateway serve [--bind 127.0.0.1:4000] [--clients FILE] [--no-auth]
-    agent gateway stdio              the same for one program, in lines of JSON
-    agent gateway token [--regenerate]
-    agent gateway status             whether its token and the broker are in order, and
+    ompulse gateway serve [--bind 127.0.0.1:4000] [--clients FILE] [--no-auth]
+    ompulse gateway stdio              the same for one program, in lines of JSON
+    ompulse gateway token [--regenerate]
+    ompulse gateway status             whether its token and the broker are in order, and
                                      whether it runs
-    agent gateway check [--strict]   whether each key still works, and answers
+    ompulse gateway check [--strict]   whether each key still works, and answers
 
 A program sends the token as `Authorization: Bearer TOKEN` (or `x-api-key`) to
 `/v1/chat/completions`, `/v1/messages` or `/v1/responses`. Each of the three
@@ -1119,19 +1169,19 @@ opens it to a network.
 
 #### The broker
 
-`agent broker` keeps keys and sign-ins on one computer; the others borrow them.
+`ompulse broker` keeps keys and sign-ins on one computer; the others borrow them.
 Only that one renews a sign-in, and the word that renews it never leaves it:
 omp's names are taken too: `auth-broker` is `broker`, and `auth-gateway` is
 `gateway`.
 
-    agent broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
-    agent broker token [--regenerate]
-    agent broker login [PROVIDER|URL] [ACCOUNT] [--via user@host]
-    agent broker logout [PROVIDER] [ACCOUNT]     # with no provider, pick by number
-    agent broker list
-    agent broker import FILE|FOLDER  keys in JSON
-    agent broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
-    agent broker status              from a computer that borrows
+    ompulse broker serve [--bind 127.0.0.1:8765] [--trust-proxy-headers]
+    ompulse broker token [--regenerate]
+    ompulse broker login [PROVIDER|URL] [ACCOUNT] [--via user@host]
+    ompulse broker logout [PROVIDER] [ACCOUNT]     # with no provider, pick by number
+    ompulse broker list
+    ompulse broker import FILE|FOLDER  keys in JSON
+    ompulse broker migrate --from-local [--include-oauth] [--include-env] [--dry-run]
+    ompulse broker status              from a computer that borrows
 
 There, set `"broker": {"url": "https://…"}` and put the token in
 `broker.token` beside the settings, or in `$AGENT_BROKER_TOKEN`. An address that
@@ -1147,11 +1197,11 @@ start tries for 30 seconds, and says once when the broker's version differs.
 protect: whoever has the token can ask for everything. To give a program less,
 use the gateway.
 
-`agent usage accounts` names every account (`--redact` shortens the names),
+`ompulse usage accounts` names every account (`--redact` shortens the names),
 `invalidate` makes the next report a new one, `clients` says who used what
 through a broker, and `--history [--days N]` shows earlier reports.
 
-`agent usage` shows what is left where a server tells it (OpenRouter and
+`ompulse usage` shows what is left where a server tells it (OpenRouter and
 DeepSeek; `"usage": "openrouter"` on a provider that speaks like one of them).
 
 ### Memory
@@ -1211,8 +1261,8 @@ program beside the line, so no key waits for it.
 | `predict`         | Off, as it costs a small request for each answer; shows what you may ask next in the empty line, Tab goes through it |
 | `emoji`           | On                                                                                                                   |
 
-`agent predict` shows what each way would go on with while you type, and
-`agent tiny-models` lists and downloads small models through Ollama.
+`ompulse predict` shows what each way would go on with while you type, and
+`ompulse tiny-models` lists and downloads small models through Ollama.
 
 ### Speech
 
@@ -1223,12 +1273,12 @@ program beside the line, so no key waits for it.
   chat, which does it in front of you and asks as always. Speak and it stops
   talking.
 - `/say` reads the last answer aloud, `/say on` every one, without its code.
-  `agent say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
-  Answers are read with `speech.voice` and `speech.speed`; `agent say` and
+  `ompulse say TEXT` does it from a shell (`--file`, `--voice`, `--speed`, `--out`).
+  Answers are read with `speech.voice` and `speech.speed`; `ompulse say` and
   `make_speech` with `tts.localVoice` and `tts.localSpeed`. omp's voice names
   (`harper`, `trevor`, `edwin`, …) stand for the system's voice of the same sex
   and accent (on a Mac Samantha, Fred, Daniel, …); they do not sound like omp's.
-- `agent voice` tells what is there for all this, and `agent voice get base`
+- `ompulse voice` tells what is there for all this, and `ompulse voice get base`
   fetches a model for whisper.cpp.
 
 Recording and playing need `ffmpeg` or `sox` (or `arecord` and `aplay`). Speech
@@ -1286,18 +1336,18 @@ ending with 2, and changes it by printing `{"input": {...}}`; `after` only sees.
 Hooks run with your rights. A tool gets its input as JSON, and has our limits
 unless you add `"free": true`.
 
-`agent pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands, helpers and MCP
+`ompulse pack add FOLDER-OR-GIT-ADDRESS` adds skills, commands, helpers and MCP
 servers, and hooks and tools in a `pack.json`. It prints the commands these would
 run. Add only what you trust.
 
 Marketplaces of Claude Code and omp work, too:
 
-    agent pack market add OWNER/REPO     or a Git or .json address, or ./FOLDER
-    agent pack market [update|remove NAME]
-    agent pack find [WORDS]              what the marketplaces have
-    agent pack add NAME@MARKET [--force] [--scope project] [--dry-run]
-    agent pack [on|off|remove NAME]      what you have
-    agent pack upgrade [NAME] [--dry-run]
+    ompulse pack market add OWNER/REPO     or a Git or .json address, or ./FOLDER
+    ompulse pack market [update|remove NAME]
+    ompulse pack find [WORDS]              what the marketplaces have
+    ompulse pack add NAME@MARKET [--force] [--scope project] [--dry-run]
+    ompulse pack [on|off|remove NAME]      what you have
+    ompulse pack upgrade [NAME] [--dry-run]
 
 In a chat, `/pack` opens a list to choose from, and `/pack ...` takes the same
 words; the chat goes on with what is new. A plugin added for one project is kept
@@ -1365,7 +1415,7 @@ Out of the box the keys are omp's: words by Alt-Left and Alt-Right, Ctrl-Y and
 Alt-Y put back what was cut, Ctrl-- undoes, Ctrl-] jumps to a letter,
 Alt-Shift-L and Alt-Shift-C copy the line or the draft, Alt-L draws anew, Ctrl-P
 goes to the next model, Alt-P picks one for this chat and Alt-M gives one a role
-(`default`, `smol`, `plan` and the rest, saved as `agent config set
+(`default`, `smol`, `plan` and the rest, saved as `ompulse config set
 modelRoles.NAME` saves), Shift-Tab changes how much
 to think, Alt-Shift-V pastes the clipboard. Ctrl-Enter or Ctrl-Q during an answer
 queues what you typed, Alt-Up right after takes it back; at a question of leave
@@ -1445,7 +1495,7 @@ words; anchors, tags and block text are refused.
 A project says what of the packs holds there in `.agent/plugin-overrides.json`
 (else `.omp/plugin-overrides.json`): `disabled` lists packs to leave out, and
 `features` and `settings` say by package name what is on and set there, before
-what `agent pack features` and `agent pack config` keep:
+what `ompulse pack features` and `ompulse pack config` keep:
 `{"disabled":["other"],"features":{"omp-shout":["loud"]},"settings":{"omp-shout":{"times":3}}}`.
 A project's file leaves packs out without asking. What it turns on or sets
 counts once you have said yes to it in a chat, and you are asked again when it
@@ -1460,7 +1510,7 @@ omp's extension modules run here: TypeScript or JavaScript files with
 `.tsx` and `.jsx` need `bun`: Node strips types but cannot read JSX. Bun is run
 with `--no-install`, so a module imports only what is already on the disk.
 
-    agent chat . -e ./mine.ts --loud --who=Ada
+    ompulse chat . -e ./mine.ts --loud --who=Ada
 
 They are loaded from `-e`/`--extension`, the setting `"extensions": [FILE OR
 FOLDER]`, `~/.config/agent/extensions/`, added marketplace plugins, and
@@ -1476,14 +1526,14 @@ call. A module that never lets go ends the program, not the chat, and then tool
 calls it guarded are refused until `/restart`.
 
 **Guards hold everywhere tools are called**: in the chat, in the helpers of the
-`crew`, in `agent run`, and for `--engine claude`, `codex` and `omp`, which also
+`crew`, in `ompulse run`, and for `--engine claude`, `codex` and `omp`, which also
 get the extensions' tools. Helpers, those engines and a resumed run start a
 program of their own with what was loaded; `ctx.agent.kind` is `"sub"` in a
 helper. If a module changed since it was loaded, or the program cannot start,
 the calls it guarded are refused. The same holds for `tool_result`,
 `before_subagent_spawn` and `before_provider_request` handlers.
 
-`agent run` takes `-e`, `--flag` and the project's trusted modules, and `agent
+`ompulse run` takes `-e`, `--flag` and the project's trusted modules, and `agent
 resume` loads the same again. A module that did not load may have guarded
 something, so a run does not start without it unless given `--allow-unloaded`;
 a chat goes on and says that its guard is not in force. Without `bun` or `node`
@@ -1572,7 +1622,7 @@ maintenance or `wakeSources`; and omp's tool classes, which its manual does not
 name, are not there. Extensions from files are named by path. Without a UI
 context (`setToolUIContext`), what would need leave is turned down.
 
-Beneath them is our own protocol, `agent chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
+Beneath them is our own protocol, `ompulse chat --json` (or `--mode json`). It takes `{"say": "..."}` a line and prints
 events: `text`, `thought`, `tool`, `result`, `note`, `question`, `done`. While it
 works, `{"steer": "..."}` and `{"stop": true}` count, and `{"id": ID, "answer":
 "y"}` answers a question. With an `id`, these are answered by a `reply` with the
@@ -1588,8 +1638,8 @@ same `id`:
 `say` may have `images` as `[{"type": "image/png", "data": BASE64}]`. Lent tools
 are off in plan mode unless they have `"looks": true`.
 
-`agent chat --acp` serves an editor that speaks the Agent
-Client Protocol. `agent ask --schema FILE` answers with JSON that fits the schema,
+`ompulse chat --acp` serves an editor that speaks the Agent
+Client Protocol. `ompulse ask --schema FILE` answers with JSON that fits the schema,
 asking up to three times.
 omp's `--output-schema` does the same for a `run` that passes its check and for a
 headless `chat -p`: only the JSON is written to standard output, and an answer
@@ -1600,7 +1650,7 @@ It thinks with DeepSeek unless you say `--engine claude`, `codex` or `omp`. For
 DeepSeek or another server given with `--url`, store the key once, where only
 your login can read it:
 
-    agent key add deepseek
+    ompulse key add deepseek
 
 `$DEEPSEEK_API_KEY` or `$AGENT_API_KEY` works as well. Only chats with Claude or
 a server can be forked. Codex and omp show their
@@ -1617,7 +1667,7 @@ done runs as a prompt of the session.
 
 ### omp's RPC protocol
 
-`agent chat --mode rpc` and `--mode rpc-ui` speak the protocol of omp's
+`ompulse chat --mode rpc` and `--mode rpc-ui` speak the protocol of omp's
 `rpc.md`, so a program written for omp can drive this agent: `ready`, protocol 2
 with `rpc_chunk`, prompts and their results, the queue, session and history
 commands, host tools and host URLs, subagents, side questions, `bash`, and the
@@ -1630,22 +1680,36 @@ Where it differs from omp, because this agent works differently:
 - `steer` goes in while a tool runs; with no tool left it starts the next turn.
 - Under `--no-ui` nothing that needs leave is done. Our approval default is ours,
   not omp's.
+- `get_context_breakdown` shares the tokens of the last request out by omp's ten
+  categories, estimated by length. Engines that keep the talk themselves refuse it.
+- `set_subagent_subscription` with `progress` also sends `subagent_progress`, and
+  with `events` each finished message of a helper as a `subagent_event` of type
+  `message_end`; what a helper is still writing is not sent.
+- `loop_updated` tells of each round of `/loop` and of its end.
+- `host_tool_cancel` and `host_uri_cancel` tell the host to give up an open call
+  when its run ends.
+- `dictation_start` and `dictation_stop` listen on this computer's microphone with
+  the settings of `/dictate`, and send `dictation_state`, `dictation_transcript`,
+  `dictation_levels` and one `dictation_end`. Nothing is sent to the model.
+- `live_levels` of a live call is not sent.
 - In OMP 19.9.0 RPC mode, `get_state` includes `modelPresets` with the known
   names and active selection. `compactionBoundaries` reports threshold and
   speculation percentages against the same window as `contextUsage`. A null
   boundary means no known active trigger. A null speculation percentage
   means the current route has no look-ahead trigger.
 - `get_state` has no system prompt or tool list, and its counts of tokens are
-  those of the context. Subagents send `subagent_lifecycle` frames only.
+  those of the context.
 - `login` covers the makers' own
-  sign-ins; a key is typed in a terminal. `predict_word` answers nothing. Live
-  voice and dictation frames are not served.
+  sign-ins. Enter a key in a terminal.
+- `predict_word` uses the local word history at UTF-16 line endings.
+  Feedback trains or dismisses a suggestion for this RPC session.
+  `abort_retry` stops a pending model retry during backoff.
 
 ## Another maker's agent program
 
 `chat --engine acp:NAME --network all` drives a maker's own agent program over
 the Agent Client Protocol: `copilot` (`copilot --acp --stdio`), `cursor`
-(`agent acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
+(`ompulse acp`), `kiro` (`kiro-cli acp`), `devin` (`devin acp`), `gitlab-duo`
 (`duo acp`), `muse` (`muse acp`), or `acp:COMMAND` for any other. Each command
 is one its maker documents, except Cursor's, seen only in a search; none was
 tried with a real account. Which folders are each program's own is our guess.
@@ -1680,7 +1744,7 @@ With Bun and omp installed, run these commands from `tools/agent`.
 
     bun import-omp.mjs --dry-run
     bun import-omp.mjs --apply
-    agent chat
+    ompulse chat
 
 Open a fresh chat. Use `/model` to search by name or `@role`, Tab to change
 provider, Ctrl-T to change effort and Enter to select. Use `/login` to see
@@ -1747,17 +1811,17 @@ the provider named), `--service-tier`, `--prompt-cache-key`,
 for updates; not a firewall). `ask` and `run` take them where they have what
 they change.
 
-`agent token PROVIDER` prints the key that would be sent (`--list` only says how
+`ompulse token PROVIDER` prints the key that would be sent (`--list` only says how
 many, by their ends). With the name of an MCP server you have signed in to, it
 prints that token, and `--force-refresh` renews it first, as it does a sign-in
 a broker keeps; the sign-ins of Claude, Codex, Vertex and Bedrock stay with their own
-programs. `agent render-system` prints what a new chat here sends
+programs. `ompulse render-system` prints what a new chat here sends
 first, with `--no-project`, `--no-skills`, `--no-rules`, `--tool NAME` or
-`--tool-prompts`. `agent auth export FILE` and `auth import FILE` carry the
+`--tool-prompts`. `ompulse auth export FILE` and `auth import FILE` carry the
 stored keys and the MCP sign-ins to another computer. The file holds them as
 they are and only you can read it; `auth export -` hands them to another program,
 and the screen shows them only with `--show`. Where `auth.encrypt` seals the
-file store, `agent auth key` prints the master key and `auth key NEW` (or `-`)
+file store, `ompulse auth key` prints the master key and `auth key NEW` (or `-`)
 seals everything again under another. A Mac's keychain holds each key itself, so
 there is no master key there: `auth export` and `auth import` are the backup and
 the move to another computer. In a chat,
@@ -1792,7 +1856,7 @@ Not as in omp: `internalUrls` are our schemes in our words,
 
 ## The gallery
 
-`agent gallery` draws, with made-up input and the chat's own code, the card of
+`ompulse gallery` draws, with made-up input and the chat's own code, the card of
 every tool a chat in this folder is offered in each of its states, the line one
 types in in each of its shapes, and every segment of the status line.
 `--surface tool|composer|segment` (repeatable), `-t NAME`, `--composer NAME` and
@@ -1803,8 +1867,8 @@ drawings are ours, not omp's: omp has more segments and more states for some.
 
 ## Counting tokens
 
-`agent toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's
-`toks` does. `agent toks --fetch NAME` downloads a vocabulary into the settings
+`ompulse toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's
+`toks` does. `ompulse toks --fetch NAME` downloads a vocabulary into the settings
 folder, after a yes: `o200k_base` and `cl100k_base` from OpenAI, `qwen3`,
 `deepseek-v3`, `kimi-k2`, `glm5`, `qwen2`, `minimax` and `gemma4` from their
 makers' pages on Hugging Face (3 to 32 MB). Llama 4 and Gemma 3 are given only to
@@ -1817,7 +1881,7 @@ only been tried on made-up ones.
 
 ## The Git screen
 
-`agent git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
+`ompulse git [REVISION] [-C DIR]` shows a repository's changes on the whole screen:
 the difference on the left, the files at the side (`t` groups them by folder),
 and a field to commit from. Code is in its language's colours. A picture that
 changed is told before and after, and drawn on kitty, Ghostty, WezTerm and iTerm2.
@@ -1936,7 +2000,7 @@ else in `browser.appArgs`, or set `browser.app_arguments: any`, which takes ever
 switch, as omp does. `react_tree`, `react_inspect`, `react_suspense` and
 `react_renders` read a React page, and `webmcp_*` the tools a page offers.
 
-Your own Chrome, without a debugging port: `agent browser-relay install` writes
+Your own Chrome, without a debugging port: `ompulse browser-relay install` writes
 an extension with a new token and says how to load it; set `browser.relay`;
 `browser-relay sync` writes its files again after an update, and
 `browser-relay chill` restarts that browser without its debugging warning. The
@@ -2047,7 +2111,7 @@ nothing here on a Mac.
 
 ## Security scan
 
-`agent scan [DIR]` looks for vulnerabilities with the model as read-only
+`ompulse scan [DIR]` looks for vulnerabilities with the model as read-only
 helpers: they can read and run short scripts, change nothing, and have no
 network. `--working` scans what is not committed, `--base REV` the change up to
 `--head`, `--include`/`--exclude` a part, and `--knowledge FILE` says what
@@ -2059,7 +2123,7 @@ repository (`--archive` moves what is there). `--budget` (2 dollars) and
 `--minutes` (30) limit it. It exits with 0 for a completed scan with nothing
 left, 1 with findings, and 2 when it did not finish.
 
-With `agent config security.enabled true` the model has the same as a tool,
+With `ompulse config security.enabled true` the model has the same as a tool,
 `security_scan` (preflight, start, status, cancel, validate), and reads results
 at `security://scans`. A started scan goes on by itself and ends with the chat.
 
@@ -2126,7 +2190,7 @@ you touch something, and Escape during a call closes the desktop to that chat
 until `/computer on`; what a gesture holds is let go. Where it cannot listen, no
 input is sent. It needs `libXi` on X11 and, on a Mac, Input Monitoring for your
 terminal (System Settings > Privacy & Security > Input Monitoring). If you accept
-input with no listener, `agent config computer.unwatched_input true` sends it;
+input with no listener, `ompulse config computer.unwatched_input true` sends it;
 it is off, and a project cannot turn it on. Wayland gives no way to listen, so
 this protection is not there.
 
@@ -2135,7 +2199,7 @@ what their names say. A `run` script sees `args`, and with `read_only` may only
 look.
 
 These are your real programs, outside every limit below, so it is off. Turn it on
-yourself with `/computer on` or `agent config computer.enabled true`; a project
+yourself with `/computer on` or `ompulse config computer.enabled true`; a project
 cannot. Then each chat asks you before the first look, `/computer off` closes it
 again, and a notification says when the model starts. Somebody must be there to
 answer, so `run` never has it. `computer.max_width` (1280) and
@@ -2171,7 +2235,7 @@ missing or macOS refuses, it says so. Not run on a Mac.
 
 ## Review
 
-`agent review [DIR]` looks for bugs in what is not committed yet, new files too;
+`ompulse review [DIR]` looks for bugs in what is not committed yet, new files too;
 with `--base main`, in everything since the branch left `main`. The model reads
 the callers and runs short scripts, with the folder locked. It prints the worst
 first, from P0 to P3, and a verdict:
@@ -2186,8 +2250,8 @@ first, from P0 to P3, and a verdict:
 
 ## Issues
 
-    agent issue 12 --check "npm test"
-    agent post issue-12-20261224-101500-4711
+    ompulse issue 12 --check "npm test"
+    ompulse post issue-12-20261224-101500-4711
 
 `issue` reads a GitHub issue of the clone you are in, with your own `gh`, and
 works from the newest default branch.
@@ -2211,7 +2275,7 @@ from it. That is no guarantee: read the change before you say yes.
 
 `--branch NAME` is the branch to post instead of `agent/issue-12`, and
 `--template FILE` holds headings that the text of the pull request must have.
-`agent issue --resume NAME` goes on with a run that was cut off, before or after
+`ompulse issue --resume NAME` goes on with a run that was cut off, before or after
 the fault was shown.
 
 For runs and issues, `--with target` takes a folder along that Git ignores, if it is there,
@@ -2220,10 +2284,10 @@ says how much to think.
 `--tidy "npx prettier --write ."` runs before each check, and what it changes is
 part of the change.
 
-`agent issue 12 --wish` builds something new that an issue asks for: the test
+`ompulse issue 12 --wish` builds something new that an issue asks for: the test
 that fails first shows that it is not there yet.
 
-When somebody comments on the pull request, `agent resume NAME --say "use a
+When somebody comments on the pull request, `ompulse resume NAME --say "use a
 flag for it"` goes on with the same conversation, and `post` then shows only what
 is new, and sends that and a comment after a `yes`.
 
@@ -2255,7 +2319,7 @@ again later, since they remember.
 
 Kinds of helper are scout, builder, reviewer and planner, and any
 `agents/NAME.md` in `.agent`, `.claude`, `.omp` or your settings folder, with
-`description`, `tools`, `model` and `write: true` at its head. `agent kinds
+`description`, `tools`, `model` and `write: true` at its head. `ompulse kinds
 unpack` writes ours there to change them. Which model a kind gets is yours to say,
 never a project's: `{"crew": {"scout": "fast", "default": "work/claude-sonnet-5-6"}}`.
 
@@ -2267,7 +2331,7 @@ directs. The word "orchestrate" in a question asks it to split the work up.
 You can ask such a question
 yourself:
 
-    agent ask "Who calls total(), and with what?"
+    ompulse ask "Who calls total(), and with what?"
 
 `--second codex` or `--second claude:opus` lets another model review the change
 once the check passes. What it finds goes back to the first model, once. If it
@@ -2280,9 +2344,9 @@ the one that does the work.
 
     {"mcpServers": {"docs": {"command": "docs-server", "args": [], "env": {}}}}
 
-Servers for every chat go in with `agent mcp add docs -- docs-server --port 1`, or
-`agent mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
-address. `agent mcp login docs` signs in with the browser and keeps the token in
+Servers for every chat go in with `ompulse mcp add docs -- docs-server --port 1`, or
+`ompulse mcp add docs https://example.com/mcp 'X-Key: ${DOCS_KEY}'` for one at an
+address. `ompulse mcp login docs` signs in with the browser and keeps the token in
 the login keychain (on Linux, in a file); `test`, `on`, `off`, `remove` and `list` do what they say.
 
 These servers run with your rights and environment, outside the limits below, so
@@ -2323,7 +2387,7 @@ $0.0061 a run, Claude Code alone 10 s and $0.0103.
 
 ## Checks on Linux
 
-    code-agent run --e2b='--send .' --check "npm test" "Make it work on Linux"
+    ompulse run --e2b='--send .' --check "npm test" "Make it work on Linux"
 
 `--e2b` runs the check, and only the check, in a new Linux sandbox through
 `e2b`. Its value is options for `e2b run`; `--send` must say which
@@ -2333,7 +2397,7 @@ and never gets the E2B key.
 
 The sandbox has no internet unless you say `--network all`, so use a
 `--template` that has what the check needs. If E2B itself fails, the run stops
-without blaming the model, and `code-agent resume` goes on with it.
+without blaming the model, and `ompulse resume` goes on with it.
 
 ## Which model
 
@@ -2410,22 +2474,22 @@ agent cannot change.
 
 ## Saved chats
 
-`agent sessions` lists the chats of all folders; a chat is named by its name,
+`ompulse sessions` lists the chats of all folders; a chat is named by its name,
 `last`, or words of its title.
 
-    agent sessions owners [FOLDER]       live session leases and supervised jobs
-    agent sessions daemon [FOLDER]       stream committed registry changes as JSON lines
-    agent sessions snapshot [FOLDER]     last committed board after the daemon stops
-    agent sessions list WORD             also looks in what was said
-    agent sessions show|export CHAT      as text; export writes a page or .md
-    agent sessions import claude|codex   the newest session, or `ID` or a file
-    agent sessions pack CHAT FILE        and `unpack FILE FOLDER` elsewhere
-    agent sessions anonymize CHAT FILE   packed, without the names and keys we know of
-    agent sessions share CHAT            a GitHub gist, after you have read it and typed yes
-    agent sessions watch|say CHAT        follow an open chat from another terminal, or steer it
-    agent sessions record FILE           a whole chat in the terminal, with its timing
-    agent play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
-    agent sessions move|delete|clean     delete and clean do it only with --yes
+    ompulse sessions owners [FOLDER]       live session leases and supervised jobs
+    ompulse sessions daemon [FOLDER]       stream committed registry changes as JSON lines
+    ompulse sessions snapshot [FOLDER]     last committed board after the daemon stops
+    ompulse sessions list WORD             also looks in what was said
+    ompulse sessions show|export CHAT      as text; export writes a page or .md
+    ompulse sessions import claude|codex   the newest session, or `ID` or a file
+    ompulse sessions pack CHAT FILE        and `unpack FILE FOLDER` elsewhere
+    ompulse sessions anonymize CHAT FILE   packed, without the names and keys we know of
+    ompulse sessions share CHAT            a GitHub gist, after you have read it and typed yes
+    ompulse sessions watch|say CHAT        follow an open chat from another terminal, or steer it
+    ompulse sessions record FILE           a whole chat in the terminal, with its timing
+    ompulse play [FILE] [-s N] [-i SECONDS]  show it again; space pauses, q quits
+    ompulse sessions move|delete|clean     delete and clean do it only with --yes
 
 ### Native sessions and the OMP interface
 
@@ -2436,7 +2500,7 @@ Opening the same writable session twice fails while the first owner is live.
 After a crash, reopening acquires the released kernel lock and refreshes
 the registration. The PID marker alone is only used for legacy clients.
 
-Run `agent sessions daemon` in the foreground to follow the whole profile or
+Run `ompulse sessions daemon` in the foreground to follow the whole profile or
 supply a project folder to limit its view. The registry is private to the
 agent state directory. One writer handles a profile. Each changed batch of
 session and keeper records commits in a single SQLite transaction with WAL
@@ -2463,7 +2527,7 @@ loopback API as accessible to all local processes. No listener starts
 when you open a chat.
 
 An unpacked chat keeps none of the rights it had: no network, no other folders,
-and no server that is not already one of yours. `agent chat --restore` goes on
+and no server that is not already one of yours. `ompulse chat --restore` goes on
 with the chat of this folder that was cut off in the middle of an answer.
 `{"chat": {"titles": true}}` has the model name each chat, or `"titles": "fast"`
 a cheaper one.
@@ -2565,19 +2629,19 @@ not change. It does not install clients or request licenses.
 
 ## Small commands
 
-`agent config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
+`ompulse config` takes omp's `list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
 `path` (`--json`; `list --scope global|project`), besides `config KEY [VALUE]`.
 A setting of omp's may be written under omp's name (it is kept under ours), and
 `set` refuses a value of the wrong type, a choice omp does not have, and a name
 whose first part is no group of settings. Unlike omp, a slip in the rest of a
 name is written as given.
-`agent read PATH[:LINES]` shows a file or an address as the model would see it.
-`agent grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
-`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `agent worktree list|clear` shows and
+`ompulse read PATH[:LINES]` shows a file or an address as the model would see it.
+`ompulse grep PATTERN [PATH]` searches with Git, in a repository or not (`-g`,
+`-C`, `-l`, `-f`, `-c`, `--no-gitignore`). `ompulse worktree list|clear` shows and
 removes the private copies we keep and the Git worktrees we made (pull requests
 under `.agent/worktrees/`, and any under `worktree.base`; `clear` leaves those
 with changes unless `--all`, `-n` only says), and `worktree add PATH [COMMIT]`
-adds a Git worktree. `agent mv FROM
+adds a Git worktree. `ompulse mv FROM
 TO` moves a folder together with the chats that belong to it. `models
 [ls|find|refresh|PROVIDER] [PATTERN] [--json]` and `session
 pack|unpack|moved|lease|import-claude` take omp's words (`moved CHAT --to WHERE`
@@ -2587,7 +2651,7 @@ and `play`, and `bench --runs --prefill-bytes --cache-prefix-file`. `bench`
 says on stderr, before it starts, how many requests go to which model; it has
 no dry run, as omp's has none.
 
-`agent gc` says what it would tidy and `--apply` does it: cold chats go to
+`ompulse gc` says what it would tidy and `--apply` does it: cold chats go to
 `archive/` (naming one brings it back), leftovers of commands and marks of dead
 chats go, and with `--strip` or `--compress` (Mac only) old talks lose what only
 their server could use or are compressed in place. Memory banks have their
@@ -2595,10 +2659,10 @@ database logs emptied (`--wal`); we keep no blobs. It deletes no chat, unlike
 `sessions clean`. Leftovers are touched only with `--stale` or `gc.stale`. Ages
 and counts: `gc.*` in the settings, or omp's flags, with omp's defaults.
 
-`agent commit` has the model commit what changed (`--push`, `--dry-run`,
-`--no-changelog`, `-c`, `-m`); it asks nothing on the way. `agent agents unpack`
+`ompulse commit` has the model commit what changed (`--push`, `--dry-run`,
+`--no-changelog`, `-c`, `-m`); it asks nothing on the way. `ompulse agents unpack`
 writes the helper kinds out to change (`--user`, `--project`, `--dir`, `-f`,
-`--json`). `agent bash`, `sh` and `zsh` run this computer's shells with your own
+`--json`). `ompulse bash`, `sh` and `zsh` run this computer's shells with your own
 rights. omp carries its own bash 5.3 and we do not: the first bash of version 5
 or later on `PATH` or from Homebrew is used, and a computer with none runs what
 it has. Of omp's start flags, `-p`, `--goal`, `--allow-home`, `--plugin-dir`,
@@ -2613,24 +2677,24 @@ A program that runs a session on another's behalf gives `--task-depth N` (the
 session counts as a helper N levels down, so fewer are left below it) and
 `--parent-task-prefix NAME` (its helpers' names begin so).
 
-`agent secrets add NAME` keeps a value (`--stdin` for a pipe) for chats to use as
+`ompulse secrets add NAME` keeps a value (`--stdin` for a pipe) for chats to use as
 `@s:NAME`; `list`, `rm` and `rename` manage them. See `secrets.enabled` above.
 
-`agent cleanse` runs the checkers it finds in `package.json`, `Cargo.toml`,
+`ompulse cleanse` runs the checkers it finds in `package.json`, `Cargo.toml`,
 `go.mod` and Python projects, inside the usual limits and with no network, and
 has a chat mend what fails (`-t` also tests, `-a` without asking which, `-n`
 helpers, `-m` the model, or say what to fix).
 
 ## compress, ttsr, find, render, clip and dry-balance
 
-    agent compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
-    agent ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
-    agent find QUERY [FOLDER|omp://] [-k WORD] [--hidden] [--json] [-q]
+    ompulse compress FILE... [-i | -o OUT] [-r ROUNDS] [-m MODEL]
+    ompulse ttsr list|test SNIPPET|scan FOLDER [-r RULE] [--json] [-v]
+    ompulse find QUERY [FOLDER|omp://] [-k WORD] [--hidden] [--json] [-q]
                [--no-judge] [--offline]
-    agent render [CHAT] [-w COLS] [--height ROWS] [-t] [--repaint N] [--plain] [-q]
-    agent clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
-    agent dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
-    agent spot [FILE|-] [--query GOAL] [--json] [--name NAME]
+    ompulse render [CHAT] [-w COLS] [--height ROWS] [-t] [--repaint N] [--plain] [-q]
+    ompulse clip [FILE] [-t TITLE] [-d TEXT] [--server URL]
+    ompulse dry-balance [MODEL] [--count N] [--json] [--bench] [--concurrency N]
+    ompulse spot [FILE|-] [--query GOAL] [--json] [--name NAME]
 
 `spot` (also `spotlight`) asks Stencil Spotlight how much each line of a file
 matters, and prints the lines with a heat digit. `--query` ranks them for a
@@ -2642,14 +2706,14 @@ latest if none is named, as it stands in a terminal: the questions, a line for
 each tool call, and the answers (the calls of a talk since summed up are gone). `find --no-judge` asks nobody and so finds
 nothing, as omp does; `--no-spotlight` changes nothing.
 
-`agent read omp://` lists the parts of this manual, `omp://NAME` shows one (a
+`ompulse read omp://` lists the parts of this manual, `omp://NAME` shows one (a
 selector goes after a `/`, as `omp://saved-chats/:1-5`), and the model reads
 them the same way. The manual is the `README.md` beside the program.
 
-`agent stats` also takes `-j`, and `--predictions`: how often a predicted next
+`ompulse stats` also takes `-j`, and `--predictions`: how often a predicted next
 message was sent as it was offered. Only the counts are kept.
 
-`agent size-bench MODEL…` runs `--par` models at once (all of them if not said)
+`ompulse size-bench MODEL…` runs `--par` models at once (all of them if not said)
 with `--probe-par` requests of each under way (12). `--json` gives per model the
 curve from famous to obscure, the median error of the wrong years and every
 answer. It does not turn this into a count of parameters as omp does.
@@ -2657,7 +2721,7 @@ answer. It does not turn this into a count of parameters as omp does.
 `clip` takes the newest `sessions record`. With no server set it only says where
 the file is. A server is `--server`, else `stream.serverUrl`, else
 `stream.relay`; you see the whole recording and type `yes` before it is sent.
-`agent relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
+`ompulse relay` keeps recordings at `/clips/...`: **unsealed**, readable by anyone
 with the address, and only until the relay ends. Nothing goes to omp's service.
 
 Chats are spread over a provider's stored accounts: each chat begins on one and
@@ -2686,7 +2750,7 @@ of `images.evictionStep` percent.
 `images.urls.bindHost`, named by `publicBaseUrl`, for `ttlHours`) and `ssh` (a
 reverse tunnel to `sshTarget`:`sshRemotePort`). Anyone with such an address can
 see the picture. Where no backend works, or the provider cannot fetch it, the
-picture goes in the request. `agent images status|doctor|probe|purge`.
+picture goes in the request. `ompulse images status|doctor|probe|purge`.
 
 ## More on MCP servers
 
@@ -2702,12 +2766,12 @@ editor's servers, and of those on this computer only `mcp.acpServers`.
 
 ## Sealed links
 
-With `share.serverUrl` set to a server of yours (`agent relay` serves `/s`),
-`/share` and `agent sessions share` seal the chat on this computer and upload the
+With `share.serverUrl` set to a server of yours (`ompulse relay` serves `/s`),
+`/share` and `ompulse sessions share` seal the chat on this computer and upload the
 sealed bytes only; the link's part after `#` is the key. `share.redactSecrets`
 (on) hides keys first. `share.store: "gist"` keeps the sealed bytes in a secret
 gist instead. Unset, `sessions share` makes a plain gist after you have read it.
-`stream.serverUrl` is the server of `agent stream`.
+`stream.serverUrl` is the server of `ompulse stream`.
 
 ### Sealed keys, telemetry and vault notes
 

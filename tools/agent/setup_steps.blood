@@ -20,6 +20,7 @@ priv layer Person.Typed: Person needs { std.sys.Stdio } {
     fn unseen(from: u64) -> Vec<u8> { [] }
     fn unread(keys: Vec<u8>) -> u64 { 0 }
     fn waiting() -> bool { false }
+    fn typed_ahead() -> Vec<u8> { [] }
 }
 
 /// `agent setup` at a terminal: the steps, each left out with Enter.

@@ -182,7 +182,7 @@ priv fn TunnelHold.hold(mut h: TunnelHold, door: i32, parent: i32, desk: str) ne
 /// Where to send a request for the gateway at `base`: through a process that
 /// holds the tunnel, or `base` itself where there can be none.
 pub fn tunnel_road(base: str, token: str, desk: str) -> str needs { Machine } {
-    if !base.starts_with("http://") && !base.starts_with("https://") || token.is_empty() || (dig(own_part("providers") ?? std.json.Value.Null, ["delta_tunnel"]).as_bool() ?? true) == false { return base.clone() }
+    if !base.starts_with("http://") && !base.starts_with("https://") || token.is_empty() || !knob_on("", "providers", "delta_tunnel", true) { return base.clone() }
     let name = "tunnel ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$base\n$token")))}"
     let had = std.text.split(Addons.noted(name), " ")
     if had.len() == 2 && Posix.ended((std.num.parse_u64(had[0]) ?? 0).to_i32(), 0, 1, 0) == 0 { return "http://127.0.0.1:${had[1]}" }

@@ -7,7 +7,7 @@ const OMP_CLOSE_EDITOR: str = "\x1b_tsp;x;{\"id\":\"omp.editor\",\"keep\":false}
 @derive(std.Json)
 struct OmpDock {
     text: str, cursor: u64, ghost: str, chat: bool, voice: str = "",
-    sendable: bool = false, busy: bool = false, bar: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
+    sendable: bool = false, busy: bool = false, bar: str = "", work: str = "", events: Vec<OmpEventBlock> = [], event_base: u64 = 0, root: str = "",
     row_starts: Vec<u64> = [], selection_from: u64 = 0, selection_to: u64 = 0, selection_text: str = "",
     choices: Vec<str>, selected: u64, hints: Vec<str>
 }
@@ -105,7 +105,7 @@ fn View.publish_events(mut v: View, start_turn: bool = false) needs { Machine, s
     }
     let props = OmpDock {
         text: "", cursor: 0, ghost: "", chat: true, busy: true,
-        bar: omp_dock_bar(), event_base: v.event_base, root: v.root.clone(),
+        bar: omp_dock_bar(), work: omp_work(), event_base: v.event_base, root: v.root.clone(),
         events: [e.clone() for e in v.events[v.event_base..v.events.len()]],
         choices: [], selected: 0, hints: []
     }

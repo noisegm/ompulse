@@ -6,7 +6,7 @@ namespace agent
 pub fn guarded_files() -> bool needs { Machine } {
     if std.os.linux() { return false }
     let me = std.sys.Process.self_path() ?? return false
-    me.ends_with("/omp-blood-privacy/engine/blood-agent") || me.ends_with("/omp-blood-privacy/engine/code-agent")
+    me.ends_with("/omp-blood-privacy/engine/blood-agent") || me.ends_with("/omp-blood-privacy/engine/ompulse") || me.ends_with("/omp-blood-privacy/engine/code-agent")
 }
 
 @derive(std.Json)

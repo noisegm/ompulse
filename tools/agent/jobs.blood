@@ -40,7 +40,7 @@ pub fn Shop.shell_call(s: Shop, command: str, trace: str = "") -> Vec<str> needs
     // `shellPath`: a shell that reads bash, by its full path.
     let other = knob_word(s.root, "shellPath", "shellPath", "")
     if other.starts_with("/") { words[0] = other }
-    if knob_word(s.root, "bash", "direnv", "auto") == "off" || !(std.sys.Fs.exists(std.path.join(s.root, ".envrc")) ?? false) { return words }
+    if untrusted_project() || knob_word(s.root, "bash", "direnv", "auto") == "off" || !(std.sys.Fs.exists(std.path.join(s.root, ".envrc")) ?? false) { return words }
     let limit = std.num.clamp(knob_number(s.root, "bash", "direnvLoadTimeoutMs", 30_000.0).to_u64() / 1_000, 1, 600)
     words[2] = "${std.text.replace(DIRENV, "LIMIT", "$limit")}${words[2]}"
     words
@@ -480,7 +480,7 @@ pub fn ask_job(me: str, k: Known, action: str, text: str, seconds: u64) needs { 
             let e = std.json.decode<Errand>(file_text("$base.json") ?? "") ?? fail Failed { why: "${k.name} is not written down any more" }
             let owner: i32 = 0
             for i in 1..e.words.len() { if e.words[i - 1] == "--owner" { owner = (std.num.parse_i64(e.words[i]) ?? 0).to_i32(); break } }
-            if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: code-agent ps mode ${k.name} detached" } }
+            if (file_text("$base.mode") ?? "session") == "session" && !Posix.alive(owner) { fail Failed { why: "its chat is over; first: ompulse ps mode ${k.name} detached" } }
             stop_job(base, 5)
             let veil = veil_of(e.root)
             launch_job(me, base, Errand { command: veil.back(e.command, false), words: [veil.back(w, false) for w in e.words], ..e.clone() })?

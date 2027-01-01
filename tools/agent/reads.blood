@@ -25,6 +25,8 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
     if s.is_folder(file)? { return s.told(["/bin/bash", "-c", "cd -- \"$$1\" && ls -lAhp | awk 'NR>1{s=$$5; $$1=$$2=$$3=$$4=$$5=$$6=$$7=$$8=\"\"; sub(/^ +/,\"\"); print $$0 \"\\t\" s}' | head -500", "ls", file])? }
     let kind = ending(file)
     if one_of(PICTURES, kind) { return s.picture(file)? }
+    let medium = media_kind(file)
+    if !medium.is_empty() { return s.media_preview(file, part, medium)? }
     if kind == "pdf" { return s.paper(file)? }
     if one_of(PAPERS, kind) && kind != "html" && kind != "htm" { return s.document(file, kind)? }
     if kind == "pptx" { return s.told(["/bin/bash", "-c", "for f in $$(unzip -Z1 \"$$1\" | grep -E '^ppt/slides/slide[0-9]+\\.xml$$' | sort -t e -k 4 -V); do echo \"## $$f\"; unzip -p \"$$1\" \"$$f\" | sed -e 's/<\\/a:p>/\\\n/g' -e 's/<[^>]*>//g'; done", "slides", file])? }
@@ -244,4 +246,43 @@ priv fn glob_at(p: str, i: u64, t: str, k: u64) -> bool {
     if k == t.len() { return false }
     if p.byte(i) == 63 { return t.byte(k) != 47 && glob_at(p, i + 1, t, k + 1) }
     p.byte(i) == t.byte(k) && glob_at(p, i + 1, t, k + 1)
+}
+
+pub fn media_kind(file: str) -> str {
+    let kind = ending(file)
+    if one_of(["mp4", "m4v", "mov", "webm", "mkv", "avi"], kind) { return "video" }
+    if one_of(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"], kind) { return "audio" }
+    ""
+}
+
+/// Preview inside the same confinement as other read tools. Never interpret
+/// a file as a playlist or let its contents select a network protocol.
+priv fn Shop.media_preview(s: Shop, file: str, part: str, medium: str) -> str needs { Machine } fails { Failed } {
+    let target = std.path.join(s.scratch, ".preview-${std.sys.Clock.wall().ns}.jpg")
+    let args: Vec<str> = ["ffmpeg", "-nostdin", "-n", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mp3,wav,aac,flac,ogg"]
+    let filter: str = "scale=1024:-2:force_original_aspect_ratio=decrease"
+    if medium == "audio" {
+        if !part.is_empty() { fail Failed { why: "audio preview takes the whole file" } }
+        filter = "aformat=channel_layouts=mono,showwavespic=s=1024x200:colors=white"
+    } else if !part.is_empty() {
+        let number: Option<u64> = try std.num.parse_u64(part)
+        if number is .Some(frame) {
+            filter = "select=eq(n\\,$frame),$filter"
+        } else {
+            for k in 0..part.len() {
+                let b = part.byte(k)
+                if (b < 48 || b > 57) && b != 58 && b != 46 { fail Failed { why: "use a frame number or timestamp such as :0:05" } }
+            }
+            args.push("-ss")
+            args.push(part.clone())
+        }
+    }
+    for a in ["-i", file.clone(), "-filter_complex", filter.clone(), "-frames:v", "1", "-q:v", "3", target.clone()] { args.push(a.clone()) }
+    let ran = s.run(args, 60)?
+    let data = try std.sys.Fs.read_regular_bounded_nofollow(target, 8_000_000)
+    let _ = try std.sys.Fs.remove(target)
+    let .Ok(bytes) = data else { fail Failed { why: "cannot preview $file with ffmpeg${what_failed(ran)}" } }
+    if ran.code != 0 || bytes.len() == 0 { fail Failed { why: "no $medium at $part in $file${what_failed(ran)}" } }
+    let label = if medium == "audio" { "Audio waveform" } else { "Video frame" }
+    "${PICTURE}image/jpeg ${std.enc.base64_str(bytes, .Standard)}\n$label from $file${if part.is_empty() { "" } else { ":$part" }}"
 }

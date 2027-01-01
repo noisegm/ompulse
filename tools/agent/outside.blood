@@ -93,7 +93,7 @@ priv fn Outside.start_all(mut o: Outside, s: Shop) needs { Machine } fails { Fai
 /// Greets a server and asks what it can do.
 priv fn Outside.meet(mut o: Outside, far: bool, k: u64) needs { Machine } fails { Failed } {
     let first = if !far && o.window > 0 { o.window } else { 60_000 }
-    let hello = o.request(far, k, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"code-agent\",\"version\":\"0.1.0\"}}", first)?
+    let hello = o.request(far, k, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ompulse\",\"version\":\"0.1.0\"}}", first)?
     if far { o.sites[k].tell("notifications/initialized")? } else { o.links[k].send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")? }
     let whose = if far { o.sites[k].name.clone() } else { o.links[k].name.clone() }
     let from: str = "{}"

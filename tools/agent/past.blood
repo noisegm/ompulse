@@ -19,6 +19,8 @@ pub struct Kept {
     pub branch: bool = false
     /// Plan mode.
     pub looking: bool = false
+    /// Precise mode (`precise.blood`).
+    pub precise: bool = false
     /// What to tell the model first, once: the summary of a talk it cannot see.
     pub brief: str = ""
     /// The title was made by the model, so it may be made anew.
@@ -45,6 +47,9 @@ pub struct Exchange {
     /// How many messages there were before it, in which writing of the talk.
     pub at: u64 = 0
     pub era: u64 = 0
+    /// When it was asked and how many milliseconds it took, where that is known.
+    pub began: str = ""
+    pub ms: u64 = 0
 }
 
 pub fn kept_of(name: str) -> Kept needs { Machine } fails { Failed } {

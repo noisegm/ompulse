@@ -96,6 +96,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     let draft_top: u64 = 0
     let live_panel = LivePanel {}
     let last_voice = ""
+    let last_work = ""
     let up: u64 = 0
     let drawn: str = ""
     let early: Vec<u8> = []
@@ -144,6 +145,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         let voiced = voice_line(desk)
         let live_card = if structured { live_panel.card(desk) } else { "" }
         if live_card.is_empty() { live_panel = LivePanel {} }
+        let work = if structured { omp_work() } else { "" }
         // `"+p`: what is on the clipboard is put.
         if !line.v.wants_clipboard.is_empty() {
             let how = line.v.wants_clipboard.clone()
@@ -376,12 +378,14 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             .Picture => { line.close_dock(); std.sys.Stdio.write_out(in_kept_theme(done))?; return .Picture },
             .Editor => { line.close_dock(); std.sys.Stdio.write_out(in_kept_theme(done))?; return .Editor },
             // Untouched, it is not drawn again, which would end a selection.
-            .Nothing => if out != drawn || live_card != last_voice {
+            .Nothing => if out != drawn || live_card != last_voice || work != last_work {
                 last_voice = live_card.clone()
+                last_work = work.clone()
                 if dock is .Some(editor) {
                     line.home_starts = text.starts.clone()
                     let next = editor.clone()
                     next.voice = live_card.clone()
+                    next.work = work.clone()
                     next.root = root.clone()
                     next.selected = line.home_index
                     for name in line.home_menu {
@@ -415,7 +419,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
         if nexts.is_empty() && file_text(std.path.join(desk, "next")) is .Some(x) { nexts = std.json.decode<Vec<str>>(x) ?? []; line.asks = nexts.clone(); if !nexts.is_empty() { line.next_ask = nexts[0].clone() } }
         match got {
             .Ok(n) => if n == 0 { return .End },
-            .Err(e) => if e.kind is .TimedOut { line.settle(); if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out(if Addons.noted("blocks").is_empty() { "\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n" } else { "\r\x1b[J" })?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
+            .Err(e) => if e.kind is .TimedOut { line.settle(); if !spoken.on && line.text.is_empty() && tangent_waits(desk) { return .Due }; if Addons.on() { let _ = try ext_drain(desk) }; if !spoken.on && line.text.is_empty() && something_new(desk) is .Some(text) { std.sys.Stdio.write_out(if Addons.noted("blocks").is_empty() { "\r\x1b[J› ${std.text.replace(plain(text), "\n", "\r\n")}\r\n" } else { "\r\x1b[J" })?; return .Text { text } }; if due > 0 && line.text.is_empty() && std.sys.Clock.wall().ns >= due { std.sys.Stdio.write_out("\r\x1b[J")?; return .Due }; Person.attend() } else { fail e },
         }
         if bytes.len() > 0 { line.note = "" }
         let left: Vec<u8> = []

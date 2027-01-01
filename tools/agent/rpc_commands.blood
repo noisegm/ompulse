@@ -118,6 +118,7 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
     for l in lines_in(mut r.heard) { r.hear(l)? }
     if r.watch != "off" { r.look_at_hands()? }
     r.live_look()?
+    r.dictation_look()?
     if quiet {
         if (try child.try_wait()) is .Ok(state) && state is .Some(_) { return false }
         std.sys.Clock.sleep(std.time.millis(5))
@@ -348,14 +349,22 @@ fn Rpc.look_at_hands(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sy
     let now = std.sys.Clock.wall().ns
     if now - r.looked < 200_000_000 || r.chat.is_empty() { return }
     r.looked = now
-    for name in r.shop().crew_names() {
+    let names = r.shop().crew_names()
+    for index in 0..names.len() {
+        let name = names[index].clone()
         let status = if r.working(name) { "started" } else { "completed" }
         let known: str = ""
         for h in r.hands { if h.0 == name { known = h.1.clone() } }
-        if known == status { continue }
+        if known == status {
+            if status == "started" { r.hand_progress(index, name, "running")? }
+            if r.watch == "events" { r.hand_events(name)? }
+            continue
+        }
         r.hands = [(h.0.clone(), h.1.clone()) for h in r.hands if h.0 != name]
         r.hands.push((name.clone(), status.clone()))
         r.line("{\"type\":\"subagent_lifecycle\",\"payload\":{\"id\":${quote(name)},\"agent\":\"task\",\"status\":\"$status\"}}")?
+        r.hand_progress(index, name, if status == "started" { "running" } else { "completed" })?
+        if r.watch == "events" { r.hand_events(name)? }
     }
 }
 
@@ -578,7 +587,13 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
             if !r.summing.is_empty() { r.out.push("{\"stop\":true}") }
             r.done(id, kind, "")?
         },
-        "abort_retry" => r.done(id, kind, "")?,
+        "abort_retry" => {
+            let wait = std.path.join(r.session_desk(), "retry.pending")
+            if r.busy && (std.sys.Fs.exists(wait) ?? false) { std.sys.Fs.remove(wait)? }
+            r.done(id, kind, "")?
+        },
+        "dictation_start" | "dictation_stop" => r.dictation_command(id, kind, v)?,
+        "get_context_breakdown" => r.tell("\"get\":\"context\"", "context", kind, id),
         "live_connect" | "live_start" | "live_stop" | "live_mute" => r.live_command(id, kind, v)?,
         "set_todos" => r.set_todos(id, dig(v, ["phases"]))?,
         "set_host_tools" => {
@@ -694,8 +709,7 @@ fn Rpc.command(mut r: Rpc, v: std.json.Value) needs { Machine, std.sys.Stdio } f
         },
         "login" => r.login(id, text_at(v, "providerId"))?,
         "get_logout_accounts" | "logout" => r.logout_accounts(id, kind, v)?,
-        "predict_word" => r.done(id, kind, "{\"suffix\":null}")?,
-        "predict_word_feedback" => r.done(id, kind, "")?,
+        "predict_word" | "predict_word_feedback" => r.word_request(id, kind, v)?,
         "btw" => {
             if std.text.trim(text_at(v, "question")).is_empty() { r.wrong(id, kind, "`question` is missing")?; return }
             if r.btw || !text_at(v, "recordId").is_empty() { r.wrong(id, kind, if r.btw { "another side question is running" } else { "a side question has no follow-ups here" })?; return }

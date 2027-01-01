@@ -96,7 +96,7 @@ priv fn har_of(all: [Fetched]) -> str {
         let when = std.time.format_rfc3339(std.time.Timestamp { ns: (r.started * 1.0e9).to_i64() })
         entries.push("{\"startedDateTime\":\"$when\",\"time\":${std.text.fmt_f64_fixed(r.millis, 1)},\"request\":{\"method\":${std.json.encode(r.method)},\"url\":${std.json.encode(r.url)},\"httpVersion\":\"HTTP/1.1\",\"cookies\":[],\"queryString\":[],\"headersSize\":-1,\"bodySize\":${r.post.len()},\"headers\":[${pairs(headers(r.request_headers, true))}]$body},\"response\":{\"status\":${r.status},\"statusText\":\"\",\"httpVersion\":\"HTTP/1.1\",\"cookies\":[],\"headers\":[${pairs(headers(r.response_headers, true))}],\"content\":{\"size\":${r.size},\"mimeType\":${std.json.encode(r.mime)}},\"redirectURL\":\"\",\"headersSize\":-1,\"bodySize\":${r.size}},\"cache\":{},\"timings\":{\"send\":0,\"wait\":${std.text.fmt_f64_fixed(r.millis, 1)},\"receive\":0}}")
     }
-    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"code-agent\",\"version\":\"1\"},\"entries\":[${std.text.join(entries, ",")}]}}"
+    "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":\"ompulse\",\"version\":\"1\"},\"entries\":[${std.text.join(entries, ",")}]}}"
 }
 
 /// The recording as a video, made by ffmpeg inside the limits, where it is there.

@@ -1,0 +1,241 @@
+namespace agent
+
+// The parts of omp's RPC mode that tell a host more: what fills the context,
+// how helpers get on, loop mode, dictation into the host's own draft, and that
+// a call to the host is no longer wanted.
+
+// ------------------------------------------------------- what fills the context
+
+priv const CONTEXT_PARTS: [(str, str); 10] = [
+    ("system-prompt", "System Prompt"), ("instruction-files", "Instruction Files"), ("skills", "Skills"),
+    ("built-in-tools", "Built-in Tools"), ("custom-tools", "Custom Tools"), ("user-messages", "User / Developer Messages"),
+    ("assistant-messages", "Assistant Messages"), ("assistant-thinking", "Assistant Thinking"),
+    ("tool-calls", "Tool Calls"), ("tool-output", "Tool Output"),
+]
+
+/// Splits `total` by `weights` into whole numbers that add up to it: what is
+/// left over goes to the largest remainders.
+fn shares_of(weights: [u64], total: u64) -> Vec<u64> {
+    let sum: u64 = 0
+    for w in weights { sum += w }
+    let out: Vec<u64> = []
+    let rest: Vec<u64> = []
+    let given: u64 = 0
+    for w in weights {
+        let share = if sum == 0 { 0u64 } else { total * w / sum }
+        out.push(share)
+        rest.push(if sum == 0 { 0u64 } else { total * w % sum })
+        given += share
+    }
+    if sum == 0 { return out }
+    while given < total {
+        let best: u64 = 0
+        for k in 0..rest.len() { if rest[k] > rest[best] { best = k } }
+        out[best] += 1
+        rest[best] = 0
+        given += 1
+    }
+    out
+}
+
+/// `get_context_breakdown`: the tokens of the last request, shared out by how
+/// long each part is, as omp's `/context` does.
+pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the talk itself, and does not say" } }
+    let sizes: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let k = knows_of(t.kept.root)
+    let guides = k.guides().len()
+    let skills: u64 = 0
+    for s in t.skills { skills += s.name.len() + s.about.len() + s.path.len() }
+    let far = t.shop.outside()?
+    let offered = t.shop.tool_offered(far)
+    far.close()
+    for x in offered.0 { sizes[if offered.1.contains(text_at(x, "name")) { 4u64 } else { 3u64 }] += x.encode().len() }
+    for text in t.messages {
+        let m = std.json.Value.parse(text) ?? continue
+        let content = dig(m, ["content"])
+        let long: u64 = if content is .Null { 0 } else { content.encode().len() }
+        match text_at(m, "role") {
+            "system" => {
+                let files = std.num.min(guides, long)
+                let known = std.num.min(skills, long - files)
+                sizes[1] += files
+                sizes[2] += known
+                sizes[0] += long - files - known
+            },
+            "user" => sizes[5] += long,
+            "assistant" => {
+                sizes[6] += long
+                for key in ["reasoning_content", "reasoning"] { sizes[7] += text_at(m, key).len() }
+                let calls = dig(m, ["tool_calls"])
+                if !(calls is .Null) { sizes[8] += calls.encode().len() }
+            },
+            _ => sizes[9] += long,
+        }
+    }
+    let used = t.mind.used()
+    let tokens = shares_of(sizes, used)
+    let rows: Vec<str> = []
+    for n in 0..CONTEXT_PARTS.len() { rows.push("{\"id\":\"${CONTEXT_PARTS[n].0}\",\"label\":\"${CONTEXT_PARTS[n].1}\",\"tokens\":${tokens[n]}}") }
+    let (known, _) = rpc_compaction(t.mind)
+    let window = std.num.max(known, t.mind.room)
+    let on = t.mind.how.room.on
+    let buffer = if on { window - t.mind.room } else { 0u64 }
+    let free = window.saturating_sub(used).saturating_sub(buffer)
+    "{\"contextWindow\":$window,\"usedTokens\":$used,\"autoCompactBufferTokens\":$buffer,\"freeTokens\":$free,\"categories\":[${std.text.join(rows, ",")}]${if on { ",\"thresholdTokens\":${t.mind.room}" } else { "" }}}"
+}
+
+// ------------------------------------------------------------------ the helpers
+
+/// How a helper gets on, for a host that asked for `progress` or `events`.
+/// Says it only when something changed.
+pub fn Rpc.hand_progress(mut r: Rpc, index: u64, name: str, status: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let folder = std.path.join(std.path.join(r.session_desk(), "crew"), name)
+    let task = r.shop().hand_task(name)
+    let steps = std.text.lines(file_text(std.path.join(folder, "log.jsonl")) ?? "")
+    let recent: Vec<str> = []
+    for k in steps.len() - std.num.min(steps.len(), 5)..steps.len() {
+        let v = std.json.Value.parse(steps[k]) ?? continue
+        recent.push("{\"tool\":${quote(text_at(v, "tool"))},\"args\":${quote(clip(dig(v, ["input"]).encode(), 200))},\"failed\":${dig(v, ["failed"]).as_bool() ?? false}}")
+    }
+    let cost = dig(std.json.Value.parse(file_text(std.path.join(folder, "state.json")) ?? "{}") ?? std.json.Value.Null, ["cost"]).as_f64() ?? 0.0
+    let estimate: Option<u64> = try std.num.parse_u64(std.text.trim(file_text(std.path.join(folder, "estimate")) ?? ""))
+    let percent = if estimate is .Some(n) { ",\"completionPercent\":$n" } else { "" }
+    let progress = "{\"index\":$index,\"id\":${quote(name)},\"agent\":\"task\",\"status\":\"$status\",\"task\":${quote(task)},\"toolCount\":${steps.len()},\"recentTools\":${json_list(recent)},\"cost\":${std.text.fmt_f64_fixed(cost, 6)}$percent}"
+    for k in 0..r.progress.len() {
+        if r.progress[k].0 != name { continue }
+        if r.progress[k].1 == progress { return }
+        let _ = try r.progress.remove(k)
+        break
+    }
+    r.progress.push((name.clone(), progress.clone()))
+    r.line("{\"type\":\"subagent_progress\",\"payload\":{\"index\":$index,\"agent\":\"task\",\"task\":${quote(task)},\"progress\":$progress,\"sessionFile\":${quote(std.path.join(folder, "talk.jsonl"))}}}")?
+}
+
+/// Passes on the messages a helper has finished since last time, for a host
+/// that asked for `events`.
+pub fn Rpc.hand_events(mut r: Rpc, name: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = file_text(std.path.join(std.path.join(std.path.join(r.session_desk(), "crew"), name), "talk.jsonl")) ?? ""
+    let from: u64 = 0
+    let at: Option<u64> = .None
+    for k in 0..r.hand_read.len() { if r.hand_read[k].0 == name { from = r.hand_read[k].1; at = .Some(k) } }
+    // A talk that was summed up is written anew.
+    if from > text.len() { from = 0 }
+    let to = text.len()
+    while to > from && text.byte(to - 1) != 10 { to -= 1 }
+    if to == from { return }
+    if at is .Some(k) { let _ = try r.hand_read.remove(k) }
+    r.hand_read.push((name.clone(), to))
+    let entries = [l.clone() for l in std.text.lines(text[from..to]) if !l.is_empty()]
+    for m in converted(std.json.Value.parse(json_list(entries)) ?? std.json.Value.Null) {
+        r.line("{\"type\":\"subagent_event\",\"payload\":{\"id\":${quote(name)},\"event\":{\"type\":\"message_end\",\"message\":$m}}}")?
+    }
+}
+
+// -------------------------------------------------------------------- loop mode
+
+/// Says when loop mode changed, as the chat last told of itself.
+pub fn Rpc.loop_look(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if !(r.state is .Null) { r.loop_is(dig(r.state, ["rpcLoop"]).encode())? }
+}
+
+/// Loop mode is `now`; `null` is its end.
+pub fn Rpc.loop_is(mut r: Rpc, now: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if now == r.loop_told { return }
+    r.loop_told = now.clone()
+    r.line("{\"type\":\"loop_updated\",\"loop\":$now}")?
+}
+
+// -------------------------------------------------- calls that are not wanted now
+
+/// Tells the host to give up a call of its tools or URLs that is still open.
+pub fn Rpc.unwanted(mut r: Rpc, q: RpcQuestion) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    r.next += 1
+    let kind = if q.kind == "uri" { "host_uri_cancel" } else { "host_tool_cancel" }
+    r.line("{\"type\":\"$kind\",\"id\":\"cancel-${r.next}\",\"targetId\":${quote(q.id)}}")?
+}
+
+// -------------------------------------------------------------------- dictation
+
+/// Whether `dictation_start` can work here.
+pub fn Rpc.dictates(r: Rpc) -> bool needs { Machine } {
+    match (try settings(r.root, "")) { .Ok(s) => s.on_or("stt", "enabled", true), .Err(_) => false }
+}
+
+pub fn Rpc.dictation_command(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if kind == "dictation_stop" {
+        if r.capture.is_empty() { r.done(id, kind, "{\"text\":\"\"}")?; return }
+        r.capture_stops.push(id.clone())
+        let _ = try std.sys.Fs.remove(std.path.join(r.capture_desk, "listening"))
+        return
+    }
+    let capture = text_at(v, "captureId")
+    if std.text.trim(capture).is_empty() || capture.len() > 128 { r.wrong(id, kind, "captureId must be a non-blank string of at most 128 characters")?; return }
+    if !r.capture.is_empty() { r.wrong(id, kind, "A dictation capture is already active")?; return }
+    if !r.dictates() { r.wrong(id, kind, "dictation is off: stt.enabled")?; return }
+    let desk = r.session_desk()
+    match (try dictate_switch(desk, r.chat, r.me)) {
+        .Err(e) => { r.wrong(id, kind, e.why)?; return },
+        // It was listening for someone else, and that is now over.
+        .Ok(false) => { r.wrong(id, kind, "this chat was dictating already; that is stopped now")?; return },
+        .Ok(true) => {},
+    }
+    r.capture = capture.clone()
+    r.capture_desk = desk.clone()
+    r.capture_ticket = .Some(id.clone())
+    r.capture_stops = []
+    r.capture_state = "starting"
+    r.capture_text = ""
+    r.capture_heard = 0
+    r.line("{\"type\":\"dictation_state\",\"captureId\":${quote(capture)},\"state\":\"starting\"}")?
+}
+
+/// How loud 16-bit sound is, from 0 to 1.
+fn rpc_level(pcm: [u8]) -> f64 {
+    let n = pcm.len() / 2
+    if n == 0 { return 0.0 }
+    let sum: f64 = 0.0
+    for k in 0..n {
+        let raw = pcm[k * 2].to_i64() + pcm[k * 2 + 1].to_i64() * 256
+        let x = (if raw > 32_767 { raw - 65_536 } else { raw }).to_f64() / 32_768.0
+        sum += x * x
+    }
+    std.f64.sqrt(sum / n.to_f64())
+}
+
+/// Passes on what the program that listens has written down since last time.
+pub fn Rpc.dictation_look(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.capture.is_empty() { return }
+    let now = std.sys.Clock.wall().ns
+    if now - r.capture_looked < 100_000_000 { return }
+    r.capture_looked = now
+    let who = quote(r.capture)
+    let d = std.json.decode<Dictated>(file_text(std.path.join(r.capture_desk, "dictated")) ?? "{}") ?? return
+    let over = d.state == "done"
+    let state = if d.state == "writing" { "transcribing" } else { d.state.clone() }
+    if !over && state != r.capture_state {
+        r.capture_state = state.clone()
+        r.line("{\"type\":\"dictation_state\",\"captureId\":$who,\"state\":${quote(state)}}")?
+        if state == "recording" && r.capture_ticket is .Some(id) { let t = id.clone(); r.capture_ticket = .None; r.done(t, "dictation_start", "")? }
+    }
+    if d.text != r.capture_text {
+        r.capture_text = d.text.clone()
+        r.line("{\"type\":\"dictation_transcript\",\"captureId\":$who,\"text\":${quote(d.text)}}")?
+    }
+    if state == "recording" {
+        let more = grown(std.path.join(r.capture_desk, "voice.raw"), r.capture_heard)
+        let whole = more.len() / 2 * 2
+        r.capture_heard += whole
+        // The last tenth of a second.
+        if whole > 0 { r.line("{\"type\":\"dictation_levels\",\"captureId\":$who,\"level\":${std.text.fmt_f64_fixed(rpc_level(more.view_range(whole - std.num.min(whole, 3_200), whole)), 4)}}")? }
+    }
+    if !over { return }
+    // Silence is an empty text, not a failure.
+    let why: str = if d.why == NOTHING_HEARD { "" } else { d.why.clone() }
+    r.line("{\"type\":\"dictation_end\",\"captureId\":$who,\"text\":${quote(d.text)}${if why.is_empty() { "" } else { ",\"error\":${quote(why)}" }}}")?
+    if r.capture_ticket is .Some(id) { let t = id.clone(); r.wrong(t, "dictation_start", if !why.is_empty() { why } else { "Dictation start cancelled" })? }
+    for t in [t.clone() for t in r.capture_stops] { if why.is_empty() { r.done(t, "dictation_stop", "{\"text\":${quote(d.text)}}")? } else { r.wrong(t, "dictation_stop", why)? } }
+    r.capture = ""
+    r.capture_ticket = .None
+    r.capture_stops = []
+}

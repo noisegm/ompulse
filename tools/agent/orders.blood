@@ -1,6 +1,6 @@
 namespace agent
 
-priv const ORDERS: [(str, str); 99] = [
+priv const ORDERS: [(str, str); 110] = [
     ("/name", "the same as /title"),
     ("/reload", "the same as /restart"),
     ("/sitrep", "where the work stands, asked beside the talk; words after it say what to look at"),
@@ -20,6 +20,8 @@ priv const ORDERS: [(str, str); 99] = [
     ("/goal", "keep working until this is reached; after ` -- `, a command that proves it; also show, pause, resume, drop, budget N|off"),
     ("/loop", "ask the same N times: /loop 5 QUESTION"),
     ("/every", "ask again every N minutes while the chat is open; /every off"),
+    ("/tan", "have a helper of its own do some other work meanwhile: /tan WORK"),
+    ("/omfg", "say what the model keeps doing wrong, and keep a rule that stops it: /omfg COMPLAINT"),
     ("/btw", "ask something beside the talk, which keeps no trace of it"),
     ("/retry", "ask the last question again"),
     ("/inject", "send the chat the message a /btw answer drafted"),
@@ -51,7 +53,16 @@ priv const ORDERS: [(str, str); 99] = [
     ("/web", "let the model search and read the web, on or off"),
     ("/computer", "whether the model may see and drive your desktop: on, off, or how it stands"),
     ("/browser", "whether the browser shows its window: visible, headless, or how it stands"),
-    ("/add", "let the tools change another folder too"),
+    ("/add", "the same as /add-dir"),
+    ("/add-dir", "let the tools change another folder too: /add-dir FOLDER"),
+    ("/remove-dir", "take such a folder away again"),
+    ("/dirs", "the folders the tools may change"),
+    ("/changelog", "what is new in this program: full, or last N"),
+    ("/trace", "this chat as a page: each question, its tools and how long they took"),
+    ("/precise", "go on by itself when an answer leaves work undone; again to end it: /precise [PROMPT]"),
+    ("/ratchet", "build a test for one use of a model and improve it, change by change: /ratchet [FLOW AND GOAL]"),
+    ("/text-tools", "whether this model may call tools by writing them as text: on, off, reset or status"),
+    ("/dose", "dose neurons of a model that takes it: a preset such as cheese*0.5, L43N1087+0.2, or off"),
     ("/move", "go on in another folder, with a summary"),
     ("/context", "what fills the model's memory"),
     ("/usage", "what this chat used"),
@@ -143,7 +154,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/collab" => t.collab(rest, mut v)?,
         "/leave" => t.collab("stop", mut v)?,
         "/join" => {
-            if !v.screen { fail Failed { why: "use: code-agent join LINK" } }
+            if !v.screen { fail Failed { why: "use: ompulse join LINK" } }
             for s in shared_now() { if s.desk == t.mind.desk { fail Failed { why: "this chat is shared itself; /leave first" } } }
             let _ = link_of(rest, t.set.word("", "collab", "relay", ""))?
             hand_over("${quoted(t.mind.me)} join", rest)?
@@ -365,6 +376,8 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             if rest.is_empty() { fail Failed { why: "it is /btw QUESTION" } }
             t.ask_beside(rest, mut v)?
         },
+        "/tan" => v.say("$DIM${plain(t.shop.tangent(rest)?)}$OFF\n")?,
+        "/omfg" => t.omfg(rest, mut v)?,
         "/inject" => {
             if t.steer.is_empty() { fail Failed { why: "no /btw answer has drafted a message" } }
             let steer = t.steer.clone()
@@ -414,6 +427,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
                 v.say("${DIM}the model works itself again$OFF\n")?
                 return .Stay
             }
+            if t.kept.precise { fail Failed { why: "directing is refused in precise mode; /precise ends that" } }
             if t.shop.helpers.most == 0 { t.shop.helpers.most = 3 }
             t.shop.tools = if t.shop.tools.is_empty() { HANDS_OFF.clone() } else { "${t.shop.tools},$HANDS_OFF" }
             v.say("${DIM}the model only directs; up to ${t.shop.helpers.most} helpers do the work. /vibe ends it$OFF\n")?
@@ -439,15 +453,13 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
             t.settle()?
             v.say("$DIM${if t.kept.web { "the model can search and read the web. Addresses it opens can carry away what it read here" } else { "the web is closed" }}$OFF\n")?
         },
-        "/add" => {
-            if rest.is_empty() { for a in t.kept.also { v.say("${plain(a)}\n")? }; return .Stay }
-            let at = std.sys.Fs.resolve(rest) ?? fail Failed { why: "there is no folder $rest" }
-            if at == (std.sys.Env.var("HOME") ?? "") || at == "/" { fail Failed { why: "that is too much; name a project" } }
-            t.kept.also.push(at.clone())
-            t.shop.also = t.kept.also.clone()
-            t.settle()?
-            v.say("${DIM}the tools may change ${plain(at)} too$OFF\n")?
-        },
+        "/add" | "/add-dir" | "/remove-dir" | "/dirs" => t.folders(word, rest, v)?,
+        "/changelog" => v.say("${plain(changelog_said(t.mind.me, rest)?)}\n")?,
+        "/trace" => t.trace(v)?,
+        "/precise" => t.precise(rest, mut v)?,
+        "/ratchet" => t.ratchet(rest, mut v)?,
+        "/text-tools" => t.text_tools(rest, v)?,
+        "/dose" => t.dose(rest, v)?,
         "/context" => t.weigh(v)?,
         "/share" => v.say("${t.start_share_chat()?}\n")?,
         "/usage" => {
@@ -511,6 +523,7 @@ priv fn Talk.order(mut t: Talk, word: str, rest: str, mut v: View) -> Then needs
         "/live" => t.speak_live(v)?,
         "/say" => t.say_order(rest, v)?,
         "/trust" => {
+            if untrusted_project() { fail Failed { why: "this chat was started with --untrusted-project; start it without to review what the project brings" } }
             t.offer_servers(true)?
             t.shop.servers = servers_in(t.mind.desk)
             if ext_trust(t.kept.root)? { Addons.note("sign", ""); return .Go { way: Way { name: t.name.clone() } } }
@@ -592,7 +605,7 @@ priv fn Talk.picker_models(t: Talk) -> Vec<str> needs { Machine } fails { Failed
 /// `agent config set modelRoles.X` saves. The role `default` is this chat's too.
 priv fn Talk.model_role(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc, Addons } fails { Failed } {
     let all: Vec<str> = if v.screen { t.picker_models()? } else { [] }
-    if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `code-agent config set modelRoles.NAME MODEL`" } }
+    if all.is_empty() { fail Failed { why: "there is no list to pick from; it is `ompulse config set modelRoles.NAME MODEL`" } }
     let at: u64 = 0
     for k in 0..all.len() { if all[k] == t.kept.model { at = k } }
     let model = choose_one("Model ·", all, "", at) ?? return
@@ -840,4 +853,5 @@ priv fn Talk.asked_beside(mut t: Talk, question: str, mut v: View) needs { Machi
 priv fn Talk.plan_allowed(t: Talk) fails { Failed } {
     if !memory_yes(t.set, "plan", "enabled") { fail Failed { why: "plan mode is turned off (plan.enabled)" } }
     if !t.goal.is_empty() { fail Failed { why: "plan mode is refused while a goal is set; /goal drop ends it" } }
+    if t.kept.precise { fail Failed { why: "plan mode is refused in precise mode; /precise ends that" } }
 }

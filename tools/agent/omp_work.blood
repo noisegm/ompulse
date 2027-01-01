@@ -1,0 +1,91 @@
+namespace agent
+
+// What goes on beside the talk, for the native chat: helpers, the list of
+// steps, what was typed and waits, and background jobs. The window draws it
+// (`bt_omp_side.blood` of the terminal); without that window nothing is sent.
+
+/// `kind` is agent, todo, queue or job. `state` is running, open, done, failed
+/// or waiting.
+@derive(std.Json)
+pub struct OmpWork { pub kind: str, pub name: str, pub detail: str = "", pub state: str, pub ms: u64 = 0 }
+
+/// How many of a kind are named.
+priv const OMP_WORK_MOST: u64 = 40
+/// A frame goes out for every piece of an answer; the files are read less often.
+priv const OMP_WORK_EVERY: i64 = 400_000_000
+
+/// All of it as JSON, or "" where there is nothing or nobody draws it.
+pub fn omp_work() -> str needs { Machine } {
+    let desk = Addons.noted("omp_desk")
+    if desk.is_empty() { return "" }
+    let now = std.sys.Clock.wall().ns
+    let queued = omp_queued(Person.typed_ahead(), std.text.split(Addons.noted("queue_keys"), "\n"))
+    let mark = "$desk ${queued.len()}"
+    let had = std.text.splitn(Addons.noted("omp_work"), "\t", 3u64)
+    if had.len() == 3 && had[0] == mark && now - (std.num.parse_i64(had[1]) ?? 0) < OMP_WORK_EVERY { return had[2].clone() }
+    let s = Shop { root: Addons.noted("omp_root"), scratch: std.path.join(desk, "tmp"), network: .None, log: std.path.join(desk, "log.jsonl"), owner: 0 }
+    let all = s.omp_work_of(now)
+    for q in queued { all.push(q.clone()) }
+    let told: str = if all.is_empty() { "" } else { std.json.encode(all) }
+    Addons.note("omp_work", "$mark\t$now\t$told")
+    told
+}
+
+priv fn Shop.omp_work_of(s: Shop, now: i64) -> Vec<OmpWork> needs { Machine } {
+    let out: Vec<OmpWork> = []
+    for x in s.hands_seen() { if out.len() < OMP_WORK_MOST { out.push(x.clone()) } }
+    let hides = s.steps_hide(knob_number(s.root, "tasks", "todoClearDelay", 60.0))
+    if hides == 0 || now < hides {
+        let n: u64 = 0
+        for x in s.steps().items {
+            n += 1
+            if n > OMP_WORK_MOST { break }
+            let state: str = match x.state { "doing" => "running", "done" => "done", "dropped" => "failed", _ => "open" }
+            out.push(OmpWork { kind: "todo", name: plain(one_line(x.text, 200)), detail: plain(one_line(x.phase, 60)), state })
+        }
+    }
+    let own = s.jobs_folder()
+    let n: u64 = 0
+    for k in known_jobs(s.root) {
+        let goes = job_goes(k.base)
+        if !goes && !k.base.starts_with("$own/") { continue }
+        n += 1
+        if n > OMP_WORK_MOST { break }
+        let j = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? continue
+        let code = file_text("${k.base}.exit") ?? ""
+        out.push(OmpWork {
+            kind: "job", name: plain(k.name), detail: plain(one_line(j.command, 200)),
+            state: if goes { "running" } else if std.text.trim(code) == "0" { "done" } else { "failed" },
+            ms: if goes { ms_since(j.at, now) } else { 0 },
+        })
+    }
+    out
+}
+
+/// Whole seconds, so that a frame changes once a second at most.
+pub fn ms_since(at: i64, now: i64) -> u64 { (std.num.max(now - at, 0) / 1_000_000_000).to_u64() * 1_000 }
+
+/// The lines among typed keys that were sent and wait: for the next step after
+/// Return, for the end of the answer after a key in `later`.
+priv fn omp_queued(keys: Vec<u8>, later: [str]) -> Vec<OmpWork> {
+    let out: Vec<OmpWork> = []
+    let line: Vec<u8> = []
+    let k: u64 = 0
+    while k < keys.len() {
+        let n = key_length(keys[k..keys.len()]) ?? break
+        let key = std.text.from_utf8_lossy(keys[k..k + n])
+        let ends = key == "\r" || !key.is_empty() && one_of(later, key)
+        if ends {
+            let text = std.text.trim(std.text.from_utf8_lossy(line)).clone()
+            if !text.is_empty() && out.len() < OMP_WORK_MOST {
+                out.push(OmpWork { kind: "queue", name: plain(one_line(text, 200)), detail: if key == "\r" && !text.starts_with("/") { "goes in at the next step" } else { "after this answer" }, state: "waiting" })
+            }
+            line.clear()
+        } else if keys[k] == 127 {
+            // A whole character goes, not only its last byte.
+            while line.len() > 0 { let was = line[line.len() - 1]; let _ = try line.pop(); if was & 192u8 != 128u8 { break } }
+        } else if keys[k] == 10 || keys[k] >= 32 { for i in k..k + n { line.push(keys[i]) } }
+        k += n
+    }
+    out
+}

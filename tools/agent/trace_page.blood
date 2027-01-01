@@ -1,0 +1,75 @@
+namespace agent
+
+// `/trace`: a chat as one page that needs no server: each question, its tools on
+// a line of time, what went in and came out. It lies in the chat's own folder.
+
+/// Writes the page and opens it in the browser, if a person is at the screen.
+pub fn Talk.trace(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let all = exchanges(t.name)
+    if all.is_empty() { v.say("${DIM}nothing was asked yet, so there is nothing to show$OFF\n")?; return }
+    let path = std.path.join(t.mind.desk, "trace.html")
+    let went = try std.sys.Fs.write_atomic(path, trace_page(title_of(t.name), t.kept.model, all, file_text(t.shop.log) ?? ""))
+    if went is .Err(e) { fail Failed { why: "cannot write $path: ${e.kind.message()}" } }
+    v.say("${DIM}this chat as a page, as it stands now: ${plain(path)}$OFF\n")?
+    if !v.screen { return }
+    let cmd = browser()
+    std.sys.arg(mut cmd, path)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    if (try std.sys.Process.run_status(cmd)) is .Err(_) { v.say("${DIM}no browser was opened; open the file yourself$OFF\n")? }
+}
+
+/// The page, with the chat in it as data that no markup in it can leave.
+fn trace_page(title: str, model: str, all: [Exchange], log: str) -> str needs { std.sys.Env } {
+    let steps = [l.clone() for l in std.text.lines(log) if (try std.json.Value.parse(l)) is .Ok(_)]
+    let data = hidden("{\"title\":${std.json.encode(title)},\"model\":${std.json.encode(model)},\"turns\":${std.json.encode([x.clone() for x in all])},\"tools\":[${std.text.join(steps, ",")}]}")
+    "$TRACE_TOP${std.text.replace(data, "<", "\\u003c")}$TRACE_END"
+}
+
+priv const TRACE_TOP: str = "<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><meta name=referrer content=no-referrer><title>Trace</title>
+<style>
+:root{color-scheme:light;--page:#f7f7f7;--surface:#ffffff;--ink:#191919;--soft:#666666;--grid:#e6e6e6;--s0:#257de0}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#111111;--surface:#191919;--ink:#efefef;--soft:#9c9c9c;--grid:#2e2e2e;--s0:#338ced}}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;background:var(--page);color:var(--ink)}
+main{max-width:72rem;margin:0 auto;padding:1.5rem 1rem 3rem}h1{font-size:1.5rem;margin:0;overflow-wrap:anywhere}h2{font-size:1rem;margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.soft{color:var(--soft);font-size:.875rem}section{background:var(--surface);border-radius:.75rem;padding:1rem;margin-top:1rem}
+#tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.5rem,1fr));gap:1rem 1.5rem}#tiles b{display:block;font-size:1.75rem;font-weight:600;line-height:1.25}
+details{border-top:1px solid var(--grid)}summary{cursor:pointer;padding:.4rem 0}.step{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr) 8rem;gap:1rem;align-items:center;font-size:.875rem;list-style:none}.step::-webkit-details-marker{display:none}
+.what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.what b{font-weight:600;margin-right:.5rem}.line{height:12px;border-bottom:1px solid var(--grid)}.bar{height:10px;min-width:3px;border-radius:4px;background:var(--s0)}
+.time{text-align:right;font-variant-numeric:tabular-nums}pre{margin:.25rem 0 .75rem;padding:.75rem;background:var(--page);border-radius:.5rem;font-size:.8125rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}
+.ends{display:flex;justify-content:space-between;margin-left:calc((100% - 10rem)*5/11 + 1rem);margin-right:9rem}
+.wide{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.875rem}th,td{text-align:right;padding:.4rem .6rem;border-bottom:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}th{color:var(--soft);font-weight:500}th:first-child,td:first-child{text-align:left;padding-left:0}
+:focus-visible{outline:2px solid var(--s0);outline-offset:2px}@media (max-width:40rem){.step{grid-template-columns:minmax(0,1fr) auto}.line{grid-column:1/-1;grid-row:2}.ends{margin-left:0;margin-right:0}}
+</style>
+<main><h1 id=title></h1><div class=soft id=model></div><section id=tiles></section><div id=turns></div><section id=tools><h2>Tools</h2><div class=wide id=table></div></section></main>
+<script type=application/json id=data>"
+
+priv const TRACE_END: str = "</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),chat=JSON.parse(el('data').textContent),whole=new Intl.NumberFormat('en');
+const make=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+const span=ms=>ms<1000?Math.round(ms)+' ms':ms<59950?(ms/1000).toFixed(1)+' s':Math.floor(Math.round(ms/1000)/60)+' min '+Math.round(ms/1000)%60+' s';
+const brief=x=>{if(typeof x==='string')return x;if(!x||typeof x!=='object')return'';const v=Object.values(x).find(v=>typeof v==='string'&&v);return v||JSON.stringify(x)};
+const steps=chat.tools.map(t=>({...t,from:Date.parse(t.at)||0}));let free=[...steps];
+const turns=chat.turns.map((t,i)=>{const from=Date.parse(t.began)||0,after=chat.turns.slice(i+1).map(n=>Date.parse(n.began)).find(n=>n)||Infinity;
+ const mine=from?free.filter(s=>s.from>=from&&s.from<after):[];free=free.filter(s=>!mine.includes(s));return{...t,from,mine}});
+if(free.length)turns.unshift({asked:'Steps from before times were kept',ms:0,from:0,mine:free});
+el('title').textContent=document.title=chat.title;el('model').textContent=chat.model;
+const failed=steps.filter(s=>s.failed).length,total=turns.reduce((a,t)=>a+(t.ms||0),0);
+el('tiles').replaceChildren(...[['Questions',whole.format(chat.turns.length)],['Tool calls',whole.format(steps.length)],['Failed',whole.format(failed)],['Time in tools',span(steps.reduce((a,s)=>a+s.ms,0))],['Time in all',total?span(total):'–']].map(([k,v])=>{const d=make('div');d.append(make('span',k,'soft'),make('b',v));return d}));
+for(const t of turns){const box=make('section'),n=t.mine.length,first=t.from||Math.min(...t.mine.map(s=>s.from)),long=Math.max(t.ms||0,...t.mine.map(s=>s.from+s.ms-first),1);
+ box.append(make('h2',t.asked.length>600?t.asked.slice(0,600)+'…':t.asked),make('div',[t.ms?span(t.ms):'',n+(n===1?' tool call':' tool calls')].filter(Boolean).join(' · '),'soft'));
+ if(n){const ends=make('div',undefined,'ends soft');ends.append(make('span','0'),make('span',span(long)));box.append(ends)}
+ for(const s of t.mine){const d=make('details'),row=make('summary',undefined,'step'),what=make('div',undefined,'what'),line=make('div',undefined,'line'),bar=make('div',undefined,'bar');
+  what.append(make('b',s.tool),make('span',brief(s.input),'soft'));const left=Math.min(99.5,Math.max(0,(s.from-first)*100/long));bar.style.marginLeft=left+'%';bar.style.width=Math.min(100-left,s.ms*100/long)+'%';
+  line.title='after '+span(Math.max(0,s.from-first))+', took '+span(s.ms);line.append(bar);row.append(what,line,make('div',(s.failed?'failed, ':'')+span(s.ms),'time'));
+  d.append(row,make('div','Input','soft'),make('pre',typeof s.input==='string'?s.input:JSON.stringify(s.input,null,2)),make('div','Output','soft'),make('pre',s.output||'nothing'));box.append(d)}
+ if(t.said){const d=make('details');d.append(make('summary','The answer','soft'),make('pre',t.said));box.append(d)}el('turns').append(box)}
+const by=new Map;for(const s of steps){const r=by.get(s.tool)||{n:0,bad:0,ms:0,most:0};r.n++;r.bad+=s.failed?1:0;r.ms+=s.ms;r.most=Math.max(r.most,s.ms);by.set(s.tool,r)}
+const t=make('table'),h=make('tr'),body=make('tbody'),head=make('thead');for(const x of['Tool','Calls','Failed','Time','Longest'])h.append(make('th',x));head.append(h);
+for(const[k,r]of[...by].sort((a,b)=>b[1].ms-a[1].ms)){const l=make('tr');for(const x of[k,whole.format(r.n),whole.format(r.bad),span(r.ms),span(r.most)])l.append(make('td',x));body.append(l)}t.append(head,body);el('table').append(t);el('tools').hidden=!steps.length;
+</script>
+"

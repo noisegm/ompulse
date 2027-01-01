@@ -64,7 +64,7 @@ pub fn Shop.goal_act(s: Shop, input: str) -> str needs { std.sys.Fs } fails { Fa
 
 /// Why no goal can be worked at here, or nothing.
 pub fn Talk.goal_refusal(t: Talk) -> str {
-    if !memory_yes(t.set, "goal", "enabled") { "goals are turned off (goal.enabled)" } else if t.shop.looking { "there is no goal in plan mode; /go ends it" } else if t.shop.no_tools() { "a goal needs tools, and this chat has none (--no-tools)" } else { "" }
+    if !memory_yes(t.set, "goal", "enabled") { "goals are turned off (goal.enabled)" } else if t.shop.looking { "there is no goal in plan mode; /go ends it" } else if t.kept.precise { "a goal is refused in precise mode; /precise ends that" } else if t.shop.no_tools() { "a goal needs tools, and this chat has none (--no-tools)" } else { "" }
 }
 
 fn Talk.goal_allowed(t: Talk) fails { Failed } {

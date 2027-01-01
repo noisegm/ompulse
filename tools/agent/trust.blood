@@ -70,6 +70,7 @@ priv fn trusted_file() -> str needs { std.sys.Env } { std.path.join(settings_fol
 /// `offered` with the servers of the project beside them, if the person says yes.
 pub fn with_project(root: str, offered: str, again: bool, defer_review: bool = false) -> str needs { Machine } fails { Failed } {
     if isolated_project() { return "" }
+    if untrusted_project() { return offered.clone() }
     let theirs = project_servers(root)
     let named = std.json.Value.parse(theirs) ?? std.json.Value.Null
     if names_in(named).is_empty() { return offered.clone() }

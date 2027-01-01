@@ -173,7 +173,7 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let own = s.jobs_folder()
     let jobs: Vec<(str, str)> = [(k.name.clone(), k.base.clone()) for k in known_jobs(s.root) if k.base.starts_with("$own/") && !(std.sys.Fs.exists("${k.base}.heard") ?? false)]
     let helpers: Vec<str> = []
-    for x in s.crew_names() { if !(std.sys.Fs.exists(std.path.join(s.desk(), "crew/$x/told")) ?? false) { helpers.push(x.clone()) } }
+    for x in s.crew_untold() { helpers.push(x.clone()) }
     if jobs.is_empty() && helpers.is_empty() { return "Nothing to wait for" }
     let desk = s.desk()
     let until = std.sys.Clock.wall().ns + s.tool_wait_limit(desk).to_i64() * 1_000_000

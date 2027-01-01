@@ -1,0 +1,10 @@
+namespace agent
+
+test "typed lines wait in their order, and a taken-back letter is gone" {
+    let keys = std.bytes.of_str("fix thiz\u{7f}s\rthen test\u{1b}[13;5u\u{1b}[A/help\rhalf")
+    let got = omp_queued([keys[i] for i in 0..keys.len()], ["\u{1b}[13;5u"])
+    assert got.len() == 3
+    assert got[0].name == "fix this" && got[0].detail == "goes in at the next step"
+    assert got[1].name == "then test" && got[1].detail == "after this answer"
+    assert got[2].name == "/help" && got[2].detail == "after this answer"
+}

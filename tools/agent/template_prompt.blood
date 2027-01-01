@@ -93,7 +93,10 @@ pub fn base_prompt(set: Settings, k: Knows, given: str, skills: [Skill], model: 
     if !given.is_empty() { return given.clone() }
     let template: str = match run_setting(k.root, "prompt", "template") { .Some(v) => v.as_str() ?? "", .None => "" }
     if !template.is_empty() { return template_render(k.filled(template), template_data(set, k, model, skills, named, servers, template)?)? }
-    for pair in [(std.path.join(k.root, ".agent"), k.root.clone()), (k.ours.clone(), k.ours.clone())] {
+    let told = k.told_in()
+    // The project's comes before the person's here.
+    told.reverse()
+    for pair in told {
         if read_within(std.path.join(pair.0, "SYSTEM.md"), pair.1) is .Some(got) { return k.filled(got.1) }
         let file = std.path.join(pair.0, "SYSTEM_TEMPLATE.md")
         if read_within(file, pair.1) is .Some(got) && !std.text.trim(got.1).is_empty() {

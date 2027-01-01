@@ -11,5 +11,8 @@ bash tools/code-index/build-native.sh
 (cd tools/agent && "$compiler26" build -o agent)
 install -m 755 tools/code-index/code-index out/code-index
 install -m 755 tools/agent/agent out/ompulse
-ln -sf ompulse out/code-agent
+# Remove only the alias made by earlier builds. Leave user-owned files alone.
+if [[ -L out/code-agent && "$(readlink out/code-agent)" == ompulse ]]; then
+  unlink out/code-agent
+fi
 echo "Ready in $PWD/out"

@@ -27,7 +27,7 @@ priv fn Shop.follow(s: Shop, url: str, headers: str, body: str, near: bool, seco
     if url.contains("\n") || url.contains(" ") { fail Failed { why: "the address has a space or line break" } }
     let out = std.path.join(s.scratch, ".page-${std.sys.Clock.wall().ns}")
     let cmd = std.sys.command("/usr/bin/curl")
-    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; code-agent)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{url_effective} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
+    for a in ["-sS", "-L", "--globoff", "--max-redirs", "5", "--proto", "=http,https", "--max-time", "$seconds", "--max-filesize", "20000000", "-A", "Mozilla/5.0 (compatible; ompulse)", "-o", out.clone(), "-w", "%{http_code} %{remote_ip} %{url_effective} %{content_type}", "-K", "-"] { std.sys.arg(mut cmd, a) }
     if !body.is_empty() { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, body) }
     std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, url)

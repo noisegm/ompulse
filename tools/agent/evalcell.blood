@@ -162,9 +162,25 @@ class _Pool:
     def peek(self): return list(self.answers)
     def close(self): self.closed=True
 def workpool(agent=None,name=None,context=None,model=None,fresh_agents=None,tools=None): return _Pool(agent,name,context,model,fresh_agents,tools)
+class ratchet:
+    def __init__(self,flow): self.flow=flow
+    async def _call(self,action,**kw):
+        r=json.loads(_host('ratchet',dict({k:v for k,v in kw.items() if v is not None},flow=self.flow,action=action)))
+        if r['text']: print(r['text'])
+        return r['details']
+    def init(self,*,cases,harness,change,off_limits=None,command=None):
+        paths=lambda v: [v] if isinstance(v,str) else v if v is None else list(v)
+        return self._call('init',cases=paths(cases),harness=paths(harness),change=paths(change),off_limits=paths(off_limits),command=command)
+    def plan(self,*,goal=None,reps=None,stop=None,command=None,prices=None): return self._call('plan',goal=goal,reps=reps,stop=stop,command=command,prices=prices)
+    def split(self,cases,*,test_fraction=None,seed=None): return self._call('split',cases=dict(cases),test_fraction=test_fraction,seed=seed)
+    def approve(self,stage,*,question,preview): return self._call('approve',stage=stage,question=question,preview=preview)
+    def check(self,variant): return self._call('check',variant=variant)
+    def gate(self,variant,*,change=None): return self._call('gate',variant=variant,change=change)
+    def train(self,variant): return self._call('train',variant=variant)
+    def status(self): return self._call('status')
 def log(*a): print(*a)
 def phase(title): print('== '+title)
-g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'wait':wait,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'log':log,'phase':phase}
+g={'__name__':'__main__','tool':_Tool(),'read':read,'write':write,'env':env,'agent':agent,'completion':completion,'wait':wait,'judge':judge,'judge_batch':judge_batch,'workpool':workpool,'ratchet':ratchet,'log':log,'phase':phase}
 loop=asyncio.new_event_loop()
 def _no_input(*a): raise RuntimeError('a cell cannot read from the keyboard: put the value in the code')
 g['input']=_no_input
@@ -236,13 +252,17 @@ async attempts(){const r=await ask('status');return[{model:r.model,effort:null,o
 async wait(timeout){const r=await ask('wait',timeout===undefined?{}:{timeout});if(r.status==='running')throw new Error('the completion is still running');if(r.status!=='succeeded')throw new Error(r.error);return parsed?JSON.parse(r.text):r.text}};
 h.output=h.wait;return h};
 const settled=async(handles,{timeout,raiseErrors=true}={})=>{const until=timeout===undefined?undefined:Date.now()+timeout*1000,out=[];for(const h of handles)try{out.push(await h.wait(until===undefined?undefined:Math.max(0,(until-Date.now())/1000)))}catch(e){if(raiseErrors)throw e;out.push(e)}return out};
+const ratchet=flow=>{const call=async(action,o={})=>{const r=JSON.parse(await host('ratchet',{...o,flow,action}));if(r.text)console.log(r.text);return r.details},paths=v=>typeof v==='string'?[v]:v;
+return{init:({cases,harness,change,offLimits,command})=>call('init',{cases:paths(cases),harness:paths(harness),change:paths(change),off_limits:paths(offLimits),command}),
+plan:({goal,reps,stop,command,prices})=>call('plan',{goal,reps,stop,command,prices}),split:(cases,{testFraction,seed}={})=>call('split',{cases,test_fraction:testFraction,seed}),
+approve:(stage,{question,preview})=>call('approve',{stage,question,preview}),check:variant=>call('check',{variant}),gate:(variant,{change}={})=>call('gate',{variant,change}),train:variant=>call('train',{variant}),status:()=>call('status')}};
 const tool=new Proxy(function(){},{get:(_,n)=>args=>host(n,args||{}),apply:(_,__,[fn,more])=>define(fn,more)});
 const read=(p,offset=1,limit)=>{const l=fs.readFileSync(p,'utf8').split(/(?<=\n)/);return l.slice(offset-1,limit===undefined?undefined:offset-1+limit).join('')};
 const g=vm.createContext(Object.assign(Object.create(null),{require,console,process,Buffer,URL,fetch,setTimeout,clearTimeout,setInterval,clearInterval,tool,read,
 write:(path,content)=>host('write',{path,content}),env:(k,v)=>k===undefined?{...process.env}:(v!==undefined&&(process.env[k]=v),process.env[k]),
 agent:(prompt,more={})=>host('task',{tasks:[{...more,task:prompt}],wait:true}),
 completion:(prompt,more={})=>handle(host('completion',{...more,prompt}),more.schema!==undefined),wait:settled,
-judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),judgeBatch,log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool}));
+judge:async(state,questions)=>JSON.parse(await host('judge',{state,questions})),judgeBatch,log:(...a)=>console.log(...a),phase:t=>console.log('== '+t),workpool,ratchet}));
 // Code with `await` runs as a function, which gives back its last expression.
 // What the cell declares at the left edge stays for later cells.
 const kept=code=>{let out='';for(const m of code.matchAll(/^(?:(?:const|let|var)\s+(\{[^}=]*\}|\[[^\]=]*\]|[A-Za-z_$][\w$]*)|(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))/gm))for(const n of (m[1]||m[2]||m[3]).match(/[A-Za-z_$][\w$]*/g))if(!/^(default|class|new|function|if|for|in|this|return|delete|typeof|import|export|const|let|var)$/.test(n))out+='\ntry{globalThis.'+n+'='+n+'}catch{}';return out};
@@ -404,11 +424,11 @@ priv fn Shop.tool_cell_follow(s: Shop, name: str, mut run: CellRun, leave: i64, 
         if !waiting.is_empty() {
             let started = std.sys.Clock.wall().ns
             let call = std.json.decode<ToolCellAsks>(waiting) ?? ToolCellAsks { name: "", args: .Null }
-            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else if call.name == "completion" { try s.cell_completion(call.args.clone()) } else if call.name == "judge" { try s.cell_judge(call.args.clone()) } else { try s.act("eval-${run.done}", call.name.clone(), call.args.encode(), mut far) }
+            let got: Result<str, Failed> = if one_of(["eval", "checkpoint", "rewind"], call.name) { .Err(Failed { why: "${call.name} is called directly, not from a cell" }) } else if call.name == "completion" { try s.cell_completion(call.args.clone()) } else if call.name == "judge" { try s.cell_judge(call.args.clone()) } else if call.name == "ratchet" { try s.cell_ratchet(call.args.clone()) } else { try s.act("eval-${run.done}", call.name.clone(), call.args.encode(), mut far) }
             let (ok, words) = match got { .Ok(t) => (true, t.clone()), .Err(e) => (false, e.why.clone()) }
             s.tool_cell_send(name, "{\"ok\":$ok,\"text\":${std.json.encode(words)}}")?
             // Waiting for a helper or a model is not the cell's own time.
-            if one_of(["task", "crew", "completion", "judge"], call.name) { run.until += std.sys.Clock.wall().ns - started }
+            if one_of(["task", "crew", "completion", "judge", "ratchet"], call.name) { run.until += std.sys.Clock.wall().ns - started }
             continue
         }
         let all = std.text.join(said, "\n")

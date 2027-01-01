@@ -57,6 +57,8 @@ priv fn Shop.outer_command(s: Shop, o: Outer, set: Settings) -> std.sys.Command 
         let real = std.sys.Fs.resolve(at) ?? ""
         if !real.is_empty() { also.push(real) }
     }
+    // It reads the folder's instructions and settings by itself.
+    if untrusted_project() { fail Failed { why: "--untrusted-project does not hold for another maker's program (${o.name})" } }
     let program = std.sys.which(o.words[0], .AllowScripts) ?? fail Failed { why: "${o.words[0]} is not installed" }
     let words: Vec<str> = [program]
     for k in 1..o.words.len() { words.push(o.words[k].clone()) }

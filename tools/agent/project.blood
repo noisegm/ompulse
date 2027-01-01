@@ -5,6 +5,15 @@ pub fn isolated_project() -> bool needs { std.sys.Env } {
     std.sys.Env.var("AGENT_PROJECT_MODE") == .Some("isolated")
 }
 
+/// `--untrusted-project`: nothing the project brings is taken as ours, neither
+/// its settings and servers nor its instructions. The person's own stay.
+pub fn untrusted_project() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("AGENT_PROJECT_MODE") == .Some("untrusted")
+}
+
+/// Whether the settings, servers and modules of the project are left out.
+pub fn project_ignored() -> bool needs { std.sys.Env } { isolated_project() || untrusted_project() }
+
 // Inspect each component without traversing a project-provided link. An
 // unreadable path is not evidence that the project has no launch hooks.
 priv fn surface_kind(root: str, relative: str) -> str needs { std.sys.Fs } {
@@ -97,6 +106,7 @@ pub fn project_report(dir: str, next: bool) -> str needs { Machine } fails { Fai
     let lines: Vec<str> = ["Folder  ${std.json.encode(start)}", "Checkout  ${std.json.encode(checkout_bin())}", "Flywheel  ${if ledger.is_empty() { "no project ledger" } else { std.json.encode(ledger) }}"]
     if !source.is_empty() { lines.push("Checkout source  ${std.json.encode(source)}") }
     if isolated_project() { lines.push("Isolated job   Project extensions, tools and MCP are disabled") }
+    if untrusted_project() { lines.push("Untrusted project   Its settings, instructions, skills, commands, extensions, tools, language servers and MCP are left out") }
     if review.is_empty() { lines.push("No known project launch files found") }
     else {
         lines.push("Review before running code or granting write access")

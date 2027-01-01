@@ -324,7 +324,7 @@ pub fn status_line(state: str, said: str) -> str {
 /// Says on the issue what came of the run, and to the person what is left to do.
 /// The change is not in their files yet, so the issue stays open.
 priv fn report_issue(name: str, j: Saved, good: bool, why: str) needs { Machine, std.sys.Stdio } {
-    let said = if good { "Run $name passed its check: ${j.check}\nIt waits for review: checkout diff $name -p" } else { "Run $name stopped before it was done${if why.is_empty() { "" } else { ", $why" }}. Its check: ${j.check}\nTo go on: code-agent resume $name" }
+    let said = if good { "Run $name passed its check: ${j.check}\nIt waits for review: checkout diff $name -p" } else { "Run $name stopped before it was done${if why.is_empty() { "" } else { ", $why" }}. Its check: ${j.check}\nTo go on: ompulse resume $name" }
     if (try comment_issue(j.ledger, name, j.issue, clip(said, 2_000))) is .Err(e) { std.sys.Stdio.eprintln("! nothing was noted on ${plain(j.issue)}: ${plain(e.why)}") }
     std.sys.Stdio.eprintln(if good { "issue:   once applied: flywheel close ${plain(j.issue)} --reason \"...\"" } else { "issue:   to give it back: flywheel update ${plain(j.issue)} --status open --assignee \"\"" })
 }
@@ -364,7 +364,7 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     let loaded = try ext_load(desk, j.root, j.extensions, j.flags, false, j.origin)
     for line in ext_said(desk) { std.sys.Stdio.eprintln(plain(line)) }
     let gone = match loaded { .Ok(_) => ext_missing(desk), .Err(e) => e.why.clone() }
-    if !gone.is_empty() && !j.allow_unloaded { fail Failed { why: "not started, since what did not load may guard tool calls: $gone\nmend it, or go on without: code-agent resume $name --allow-unloaded" } }
+    if !gone.is_empty() && !j.allow_unloaded { fail Failed { why: "not started, since what did not load may guard tool calls: $gone\nmend it, or go on without: ompulse resume $name --allow-unloaded" } }
     if !gone.is_empty() { std.sys.Stdio.eprintln("! going on without: ${plain(gone)}") }
     if Addons.on() { let _ = ext_emit(desk, "session_start", "{}")? }
     defer { let _ = try ext_leave(desk) }
@@ -483,9 +483,9 @@ priv fn worked(name: str, given: Saved, again: bool, limits: Limits, me: str, sa
     } else if passed {
         std.sys.Stdio.eprintln("check passed: ${j.check}\napply:   checkout apply $name")
     } else if idle {
-        std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  code-agent resume $name")
+        std.sys.Stdio.eprintln("nothing was changed, so the check shows nothing: ${j.check}\nresume:  ompulse resume $name")
     } else {
-        std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  code-agent resume $name")
+        std.sys.Stdio.eprintln("check FAILED: ${j.check}\nresume:  ompulse resume $name")
     }
     std.sys.Stdio.eprintln("discard: checkout rm $name --force")
     let program = checkout_bin()

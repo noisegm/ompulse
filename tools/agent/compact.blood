@@ -274,16 +274,18 @@ priv struct Compacted { upto: u64 = 0, text: str = "" }
 
 /// The talk as text, for a model that was not there: the last summary, unless
 /// the question brings it already, and what was said after it.
-pub fn Talk.so_far(t: Talk, with_summary: bool) -> str needs { Machine } {
-    let all = since_new(t.name)
-    let whole = exchanges(t.name).len()
-    let c = std.json.decode<Compacted>(file_text(std.path.join(t.mind.desk, "compacted")) ?? "") ?? Compacted {}
+pub fn Talk.so_far(t: Talk, with_summary: bool) -> str needs { Machine } { said_so_far(t.name, with_summary) }
+
+pub fn said_so_far(name: str, with_summary: bool) -> str needs { Machine } {
+    let all = since_new(name)
+    let whole = exchanges(name).len()
+    let c = std.json.decode<Compacted>(file_text(std.path.join(desk_of(name), "compacted")) ?? "") ?? Compacted {}
     // One from before `/new`, or of exchanges that were taken back, is void.
     let valid = !c.text.is_empty() && c.upto <= whole && whole - c.upto <= all.len()
     let told: str = if valid && with_summary { "${summed(c.text)}\n\n" } else { "" }
     if valid { all = [x.clone() for x in all[all.len() - (whole - c.upto)..all.len()]] }
     if all.is_empty() { return told }
-    "$told[What was said so far:]\n\n${clip(as_markdown(t.name, all), 60_000)}\n\n[End.]\n\n"
+    "$told[What was said so far:]\n\n${clip(as_markdown(name, all), 60_000)}\n\n[End.]\n\n"
 }
 
 /// What a chat is called: its title, or how it began.

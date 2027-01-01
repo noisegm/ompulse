@@ -507,7 +507,7 @@ priv fn folder_mark(folders: [str]) -> Option<str> needs { std.sys.Fs } {
 /// A project may bring extensions, but they run with the person's rights, so
 /// none is loaded before the person has said yes; and again when they change.
 priv fn project_extensions(root: str, again: bool) -> Vec<str> needs { Machine } fails { Failed } {
-    if isolated_project() { return [] }
+    if project_ignored() { return [] }
     let there: Vec<str> = []
     for f in PROJECT_FOLDERS {
         let kind = surface_kind(root, f)

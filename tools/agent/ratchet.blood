@@ -1,0 +1,714 @@
+namespace agent
+
+// The gate of `/ratchet`: an eval climbed one change at a time. What the model
+// must not be able to argue with is decided here: whether an approval still
+// fits the files, which cases are held out, whether a run is complete, and
+// whether a change stays. After omp's engine (oh-my-pi, MIT), with its files in
+// `.omp/ratchet/FLOW/`, so that a flow of either program goes on in the other.
+
+pub const RATCHET_STAGES: [str; 3] = ["inputs", "grader", "plan"]
+
+@derive(std.Json)
+pub struct RatchetGoal { target: str, direction: str = "", hold: Vec<str> = [], directions: std.Map<str, str> = std.Map.new() }
+
+@derive(std.Json)
+pub struct RatchetStop { plateau: u64 = 3, @std.Json(omit_empty: true) rounds: Option<u64> = .None }
+
+/// The mean over cases and half the width of its 95% interval, which takes two.
+@derive(std.Json)
+pub struct RatchetMean { n: u64, mean: Option<f64> = .None, half: Option<f64> = .None }
+
+/// The same for the differences to the best round: `up`, `down` or `flat`.
+@derive(std.Json)
+pub struct RatchetDelta { n: u64, mean: Option<f64>, half: Option<f64>, verdict: str }
+
+@derive(std.Json)
+pub struct RatchetBoth { train: RatchetDelta, r#test: RatchetDelta }
+
+@derive(std.Json)
+pub struct RatchetRound {
+    round: u64
+    variant: str
+    change: str
+    decision: str
+    reasons: Vec<str>
+    train: std.Map<str, RatchetMean>
+    r#test: std.Map<str, RatchetMean>
+    errors: u64
+    truncated: u64
+    /// Rows without a number they need, where that asked for a rerun.
+    @std.Json(omit_empty: true) missing_metric_rows: Option<u64> = .None
+    at: str
+}
+
+@derive(std.Json)
+pub struct RatchetLeave { sha: str, at: str }
+
+@derive(std.Json)
+pub struct RatchetBest { round: u64, variant: str, test_score: Option<f64> }
+
+@derive(std.Json)
+pub struct Ratchet {
+    version: u64 = 1
+    flow: str
+    cases_paths: Vec<str> = []
+    harness_paths: Vec<str> = []
+    change_paths: Vec<str> = []
+    off_limits: Vec<str> = []
+    @std.Json(omit_empty: true) command: Option<str> = .None
+    @std.Json(omit_empty: true) goal: Option<RatchetGoal> = .None
+    @std.Json(omit_empty: true) reps: Option<u64> = .None
+    stop: RatchetStop = RatchetStop { }
+    train_ids: Vec<str> = []
+    test_ids: Vec<str> = []
+    @std.Json(omit_empty: true) split_seed: Option<u64> = .None
+    /// What the cases were when the baseline was gated.
+    @std.Json(omit_empty: true) baseline_inputs_sha: Option<str> = .None
+    approvals: std.Map<str, RatchetLeave> = std.Map.new()
+    rounds: Vec<RatchetRound> = []
+    @std.Json(omit_empty: true) best: Option<RatchetBest> = .None
+    current_round: u64 = 0
+    flat_rounds: u64 = 0
+    /// Dollars for a million tokens by model: `in`, `out`, `cache_read`, `cache_write`.
+    prices: std.Map<str, std.json.Value> = std.Map.new()
+}
+
+@derive(std.Json)
+pub struct RatchetGate { variant: str, decision: str, reasons: Vec<str>, warnings: Vec<str>, deltas: std.Map<str, RatchetBoth>, best: Option<RatchetBest>, plateau: bool, done: bool, table: str }
+
+@derive(std.Json)
+pub struct RatchetCheck { variant: str, command: str, cases: u64, reps: u64, expected_rows: u64, out_dir: str }
+
+/// What the one who looks for the next change may read: nothing held out.
+@derive(std.Json)
+pub struct RatchetView { variant: str, rows: Vec<std.json.Value>, traces: Vec<str>, history: std.Map<str, std.Map<str, Option<f64>>> }
+
+priv struct RatchetRun { rows: Vec<std.json.Value>, errors: Vec<std.json.Value>, traces: Vec<str> }
+
+priv const T_CRITICAL: [f64; 30] = [
+    12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145, 2.131, 2.12, 2.11, 2.101, 2.093,
+    2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048, 2.045, 2.042,
+]
+
+priv fn mean_of(values: [f64]) -> RatchetMean {
+    let n = values.len()
+    if n == 0 { return RatchetMean { n } }
+    let sum: f64 = 0.0
+    for v in values { sum += v }
+    let mean = sum / n.to_f64()
+    if n < 2 { return RatchetMean { n, mean: .Some(mean) } }
+    let apart: f64 = 0.0
+    for v in values { apart += (v - mean) * (v - mean) }
+    let t = if n - 1 <= 30 { T_CRITICAL[n - 2] } else { 1.96 }
+    RatchetMean { n, mean: .Some(mean), half: .Some(t * std.f64.sqrt(apart / (n - 1).to_f64() / n.to_f64())) }
+}
+
+priv fn usually(metric: str) -> str { if metric == "cost_usd" || metric == "latency_s" { "lower" } else { "higher" } }
+
+priv fn RatchetGoal.way(g: RatchetGoal, metric: str) -> str { if metric == g.target { g.direction.clone() } else { g.directions.lookup(metric) ?? usually(metric) } }
+
+priv fn ratchet_listed(all: [str], most: u64) -> str {
+    let shown: Vec<str> = []
+    for a in all { if shown.len() < most { shown.push(a.clone()) } }
+    std.text.join(shown, ", ")
+}
+
+// ---- where it is kept
+
+/// The folder of a flow, seen from the project.
+pub fn ratchet_folder(flow: str) -> str fails { Failed } {
+    let good = !flow.is_empty() && flow.len() <= 64 && flow.byte(0) != 45 && flow.byte(0) != 95
+    for k in 0..flow.len() {
+        let b = flow.byte(k)
+        if !(b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 || b == 95) { good = false }
+    }
+    if !good { fail Failed { why: "${std.json.encode(flow)} is no name for a flow: use small letters, digits, - and _" } }
+    ".omp/ratchet/$flow"
+}
+
+/// A path of the project, as seen from it, that leads nowhere else.
+priv fn ratchet_inside(root: str, given: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let bad = Failed { why: "the path must be inside the project: $given" }
+    let top = std.path.normalize(root)
+    let full = std.path.normalize(if given.starts_with("/") { given.clone() } else { std.path.join(root, given) })
+    if !full.starts_with("$top/") || full.len() < top.len() + 2 { fail bad }
+    // A link must not lead out of it either.
+    let real = std.sys.Fs.resolve(root) ?? fail bad
+    if (try std.sys.Fs.resolve(full)) is .Ok(there) && !there.starts_with("$real/") { fail bad }
+    full[top.len() + 1..full.len()].clone()
+}
+
+pub fn ratchet_of(root: str, flow: str) -> Ratchet needs { std.sys.Fs } fails { Failed } {
+    let file = std.path.join(ratchet_inside(root, ratchet_folder(flow)?)?, "_state.json")
+    let text = file_text(std.path.join(root, file)) ?? fail Failed { why: "the flow $flow does not exist; call init() first" }
+    std.json.decode<Ratchet>(text) ?? fail Failed { why: "$file is not understood" }
+}
+
+priv fn ratchet_write(root: str, file: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    let path = std.path.join(root, ratchet_inside(root, file)?)
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.Fs.write_atomic(path, text)?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $file: ${kind.message()}" } }
+}
+
+pub fn Ratchet.keep(r: Ratchet, root: str) needs { std.sys.Fs } fails { Failed } {
+    ratchet_write(root, "${ratchet_folder(r.flow)?}/_state.json", "${std.json.format_pretty(std.json.encode(r)) ?? std.json.encode(r)}\n")?
+}
+
+// ---- setting it up
+
+pub fn ratchet_init(root: str, flow: str, cases: [str], harness: [str], change: [str], off: [str], command: Option<str>) -> Ratchet needs { std.sys.Fs } fails { Failed } {
+    let folder = ratchet_folder(flow)?
+    let (c, h, t, o) = ([ratchet_inside(root, x)? for x in cases], [ratchet_inside(root, x)? for x in harness], [ratchet_inside(root, x)? for x in change], [ratchet_inside(root, x)? for x in off])
+    if c.is_empty() { fail Failed { why: "init() needs at least one cases path" } }
+    if h.is_empty() { fail Failed { why: "init() needs at least one harness path (runner and grader)" } }
+    if t.is_empty() { fail Failed { why: "init() needs at least one change path (what is being tuned)" } }
+    let fixed = c.clone()
+    for x in h { fixed.push(x.clone()) }
+    for x in fixed { if !(std.sys.Fs.exists(std.path.join(root, x)) ?? false) { fail Failed { why: "the path does not exist: $x" } } }
+    for x in o { fixed.push(x.clone()) }
+    fixed.push(folder.clone())
+    for x in t { for f in fixed {
+        if x == f || x.starts_with("$f/") || f.starts_with("$x/") { fail Failed { why: "the change path $x overlaps $f; cases, harness, off-limits and the flow's own files must stay out of what is tuned" } }
+    } }
+    let r = if std.sys.Fs.exists(std.path.join(root, "$folder/_state.json")) ?? false { ratchet_of(root, flow)? } else { Ratchet { flow: flow.clone() } }
+    r.cases_paths = c
+    r.harness_paths = h
+    r.change_paths = t
+    r.off_limits = o
+    if command is .Some(x) { r.command = .Some(x.clone()) }
+    r.keep(root)?
+    r
+}
+
+/// Takes over what `plan()` gives; what it leaves out stays.
+pub fn Ratchet.plan(mut r: Ratchet, asked: std.json.Value) fails { Failed } {
+    let goal = dig(asked, ["goal"])
+    if !(goal is .Null) {
+        let g = std.json.decode<RatchetGoal>(goal.encode()) ?? fail Failed { why: "goal is {target, direction: higher or lower, hold: [metric], directions: {metric: direction}}" }
+        if g.direction.is_empty() { g.direction = usually(g.target) }
+        let ways: Vec<str> = [g.direction.clone()]
+        for k in g.directions.keys_view() { ways.push(g.directions.lookup(k) ?? "") }
+        for w in ways { if w != "higher" && w != "lower" { fail Failed { why: "a direction is higher or lower, not $w" } } }
+        if g.target.is_empty() { fail Failed { why: "goal.target is empty" } }
+        if g.hold.contains(g.target) { fail Failed { why: "goal.hold must not include the target metric" } }
+        r.goal = .Some(g)
+    }
+    if !(dig(asked, ["reps"]) is .Null) {
+        let n = dig(asked, ["reps"]).as_u64() ?? 0
+        if n < 1 { fail Failed { why: "reps must be a whole number above 0" } }
+        if !r.rounds.is_empty() && n < (r.reps ?? 0) { fail Failed { why: "reps cannot shrink after the baseline; rounds would stop being comparable" } }
+        r.reps = .Some(n)
+    }
+    let stop = dig(asked, ["stop"])
+    if !(stop is .Null) {
+        if !(dig(stop, ["plateau"]) is .Null) {
+            r.stop.plateau = dig(stop, ["plateau"]).as_u64() ?? 0
+            if r.stop.plateau < 2 { fail Failed { why: "stop.plateau must be a whole number above 1" } }
+        }
+        if !(dig(stop, ["rounds"]) is .Null) {
+            let n = dig(stop, ["rounds"]).as_u64() ?? 0
+            if n < 1 { fail Failed { why: "stop.rounds must be a whole number above 0" } }
+            r.stop.rounds = .Some(n)
+        }
+    }
+    if dig(asked, ["command"]).as_str() is .Some(c) && !c.is_empty() { r.command = .Some(c.clone()) }
+    let prices = dig(asked, ["prices"])
+    for m in names_in(prices) {
+        let p = dig(prices, [m.clone()])
+        for k in ["in", "out", "cache_read", "cache_write"] {
+            let given = dig(p, [k.clone()])
+            if given is .Null && k.starts_with("cache") { continue }
+            if !((given.as_f64() ?? -1.0) >= 0.0) { fail Failed { why: "a price is {in, out, cache_read, cache_write} in dollars for a million tokens" } }
+        }
+        r.prices.insert(m.clone(), p)
+    }
+}
+
+/// omp's generator (mulberry32), so that a seed gives the same split in both.
+priv fn dice_throw(mut state: u64) -> f64 {
+    let low: u64 = 4294967295
+    state = (state + 1831565813) & low
+    let t = ((state ^ (state >> 15)) * (state | 1)) & low
+    t = t ^ ((t + (((t ^ (t >> 7)) * (t | 61)) & low)) & low)
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// Cases by chance into train and test, in each tag alike.
+pub fn Ratchet.split(mut r: Ratchet, cases: std.json.Value, fraction: f64, seed: u64) fails { Failed } {
+    if !(fraction > 0.0 && fraction < 1.0) { fail Failed { why: "test_fraction must be between 0 and 1" } }
+    let ids = names_in(cases)
+    if ids.len() < 4 { fail Failed { why: "split() needs at least 4 cases; score the whole set instead" } }
+    if !r.rounds.is_empty() { fail Failed { why: "the split is frozen once the baseline is gated; another would make every round worthless" } }
+    ids.sort()
+    let tags: Vec<str> = []
+    let groups: Vec<Vec<str>> = []
+    for id in ids {
+        let tag = text_at(cases, id)
+        let at: Option<u64> = .None
+        for k in 0..tags.len() { if tags[k] == tag { at = .Some(k) } }
+        match at { .Some(k) => groups[k].push(id.clone()), .None => { tags.push(tag); groups.push([id.clone()]) } }
+    }
+    let state = seed & 4294967295
+    let (train, held): (Vec<str>, Vec<str>) = ([], [])
+    for g in groups {
+        let mixed = g.clone()
+        let k = mixed.len()
+        while k > 1 {
+            k -= 1
+            let other = (dice_throw(mut state) * (k + 1).to_f64()).to_u64()
+            let had = mixed[k].clone()
+            mixed[k] = mixed[other].clone()
+            mixed[other] = had
+        }
+        let most = (mixed.len().to_f64() * fraction + 0.5).to_u64()
+        for i in 0..mixed.len() { if i < most { held.push(mixed[i].clone()) } else { train.push(mixed[i].clone()) } }
+    }
+    // Small tags can all round to one side.
+    if held.is_empty() && (try train.pop()) is .Ok(x) { held.push(x) }
+    if train.is_empty() && (try held.pop()) is .Ok(x) { train.push(x) }
+    train.sort()
+    held.sort()
+    r.train_ids = train
+    r.test_ids = held
+    r.split_seed = .Some(seed)
+}
+
+// ---- approvals
+
+priv fn add_file(root: str, rel: str, mut into: std.bytes.Bytes) needs { std.sys.Fs } {
+    into.push_str(rel)
+    into.push_byte(0)
+    match (try std.sys.Fs.read(std.path.join(root, rel))) { .Ok(b) => into.push_bytes(b), .Err(_) => into.push_str("unreadable") }
+    into.push_byte(0)
+}
+
+priv fn add_folder(root: str, rel: str, mut into: std.bytes.Bytes) needs { std.sys.Fs } {
+    let all: Vec<(str, bool)> = []
+    for e in std.sys.Fs.list(std.path.join(root, rel)) ?? [] { all.push((e.name.clone(), e.kind is .Dir)) }
+    std.Vec.sort_by(mut all) { a, b => a.0.cmp(b.0) }
+    for e in all { if e.1 { add_folder(root, "$rel/${e.0}", mut into) } else { add_file(root, "$rel/${e.0}", mut into) } }
+}
+
+priv fn digest_of(root: str, paths: [str]) -> str needs { std.sys.Fs } {
+    let all: Vec<str> = [p.clone() for p in paths]
+    all.sort()
+    let bytes = std.bytes.Bytes.new()
+    for p in all {
+        let at = std.path.join(root, p)
+        if !(std.sys.Fs.exists(at) ?? false) { bytes.push_str("missing:$p"); bytes.push_byte(0); continue }
+        if (try std.sys.Fs.list(at)) is .Ok(_) { add_folder(root, p, mut bytes) } else { add_file(root, p, mut bytes) }
+    }
+    std.enc.hex_str(std.crypto.sha256(bytes.view_of()))
+}
+
+/// What an approval holds for: once this changes, it is stale.
+pub fn Ratchet.digest(r: Ratchet, root: str, stage: str) -> str needs { std.sys.Fs } fails { Failed } {
+    if stage == "inputs" { return digest_of(root, r.cases_paths) }
+    if stage == "grader" { return digest_of(root, r.harness_paths) }
+    if stage != "plan" { fail Failed { why: "a stage is inputs, grader or plan, not $stage" } }
+    if r.goal is .None || r.reps is .None || r.command is .None { fail Failed { why: "the plan needs goal, reps and command before it can be approved (call plan())" } }
+    if r.train_ids.is_empty() || r.test_ids.is_empty() { fail Failed { why: "the plan needs a train/test split before it can be approved (call split())" } }
+    let models: Vec<str> = [m.clone() for m in r.prices.keys_view()]
+    models.sort()
+    let prices: Vec<str> = []
+    for m in models {
+        let p = r.prices.lookup(m) ?? std.json.Value.Null
+        prices.push("[${std.json.encode(m)},${std.text.join([dig(p, [k.clone()]).encode() for k in ["in", "out", "cache_read", "cache_write"]], ",")}]")
+    }
+    let plan = "{\"goal\":${std.json.encode(r.goal)},\"reps\":${r.reps ?? 0},\"stop\":${std.json.encode(r.stop)},\"command\":${std.json.encode(r.command)},\"change_paths\":${std.json.encode(r.change_paths)},\"off_limits\":${std.json.encode(r.off_limits)},\"train_ids\":${std.json.encode(r.train_ids)},\"test_ids\":${std.json.encode(r.test_ids)},\"prices\":[${std.text.join(prices, ",")}]}"
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(plan)))
+}
+
+/// For each stage `missing`, `stale` or `current`.
+pub fn Ratchet.standing(r: Ratchet, root: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for s in RATCHET_STAGES {
+        let word: str = match r.approvals.lookup(s) {
+            .None => "missing",
+            .Some(had) => if (try r.digest(root, s)) is .Ok(now) && now == had.sha { "current" } else { "stale" },
+        }
+        out.push((s.clone(), word))
+    }
+    out
+}
+
+// ---- results
+
+priv fn rows_in(root: str, file: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<std.json.Value> = []
+    let n: u64 = 0
+    for line in std.text.lines(file_text(std.path.join(root, ratchet_inside(root, file)?)) ?? "") {
+        n += 1
+        if std.text.trim(line).is_empty() { continue }
+        let v = std.json.Value.parse(line) ?? fail Failed { why: "line $n of $file is not JSON" }
+        if dig(v, ["prompt_id"]).as_str() is .None { fail Failed { why: "every row in $file needs a prompt_id that is text" } }
+        if !(dig(v, ["rep"]) is .Null) && dig(v, ["rep"]).as_u64() is .None { fail Failed { why: "row ${text_at(v, "prompt_id")} in $file has a bad rep" } }
+        out.push(v)
+    }
+    out
+}
+
+priv fn case_of(row: std.json.Value) -> str { text_at(row, "prompt_id") }
+
+priv fn slot_of(row: std.json.Value) -> str { "${case_of(row)}#${dig(row, ["rep"]).as_u64() ?? 0}" }
+
+priv fn run_of(root: str, folder: str, variant: str) -> RatchetRun needs { std.sys.Fs } fails { Failed } {
+    let at = "$folder/$variant"
+    if !(std.sys.Fs.exists(std.path.join(root, "$at/results.jsonl")) ?? false) { fail Failed { why: "no results for $variant: $at/results.jsonl is missing" } }
+    let traces: Vec<str> = []
+    for e in std.sys.Fs.list(std.path.join(root, "$at/traces")) ?? [] { traces.push(e.name.clone()) }
+    traces.sort()
+    RatchetRun { rows: rows_in(root, "$at/results.jsonl")?, errors: rows_in(root, "$at/errors.jsonl")?, traces }
+}
+
+/// The case a transcript is of, from its name `CASE_rep0.json`.
+priv fn traced(name: str) -> Option<str> {
+    if !name.ends_with(".json") { return .None }
+    let bare = name[0..name.len() - 5].clone()
+    let at = std.text.rfind(bare, "_rep") ?? return .None
+    let digits = bare[at + 4..bare.len()].clone()
+    if digits.is_empty() { return .None }
+    for k in 0..digits.len() { if digits.byte(k) < 48 || digits.byte(k) > 57 { return .None } }
+    .Some(bare[0..at].clone())
+}
+
+priv fn first_number(v: std.json.Value, names: [str]) -> f64 {
+    for n in names { if finite(dig(v, [n.clone()])) is .Some(x) { return x } }
+    0.0
+}
+
+priv fn finite(v: std.json.Value) -> Option<f64> { match v.as_f64() { .Some(x) if x - x == 0.0 => .Some(x), _ => .None } }
+
+/// The dollars of a row, as it says or from its models and tokens, and none
+/// where that cannot be known. `unpriced` gets the models without a price.
+priv fn Ratchet.cost(r: Ratchet, row: std.json.Value, mut unpriced: Vec<str>) -> Option<f64> needs { Machine } {
+    if finite(dig(row, ["cost_usd"])) is .Some(x) { return .Some(x) }
+    let sum: f64 = 0.0
+    for pair in [("model", "usage"), ("judge_model", "judge_usage")] {
+        let u = dig(row, [pair.1.clone()])
+        let sent = first_number(u, ["input_tokens", "prompt_tokens", "input"])
+        let got = first_number(u, ["output_tokens", "completion_tokens", "output"])
+        let again = first_number(u, ["cache_read_input_tokens", "cache_read_tokens", "cacheRead"])
+        let put = first_number(u, ["cache_creation_input_tokens", "cache_write_tokens", "cacheWrite"])
+        // OpenAI counts what came from the cache in `prompt_tokens`.
+        if finite(dig(u, ["prompt_tokens"])) is .Some(_) && finite(dig(u, ["prompt_tokens_details", "cached_tokens"])) is .Some(c) {
+            again = c
+            sent = std.num.max(0.0, sent - c)
+        }
+        if sent + got + again + put == 0.0 { if pair.0 == "model" { return .None }; continue }
+        let model = text_at(row, pair.0)
+        if model.is_empty() { return .None }
+        let price: Option<f64> = match r.prices.lookup(model) {
+            .Some(p) => {
+                let whole = first_number(p, ["in"])
+                .Some((sent * whole + got * first_number(p, ["out"]) + again * first_number(p, ["cache_read", "in"]) + put * first_number(p, ["cache_write", "in"])) / 1_000_000.0)
+            },
+            .None => ratchet_price(model, sent, got, again, put),
+        }
+        match price { .Some(x) => { sum += x }, .None => { if !unpriced.contains(model) { unpriced.push(model) }; return .None } }
+    }
+    .Some(sum)
+}
+
+/// Every number of a row by name; a cut-off answer has no grade.
+priv fn ratchet_numbers_of(row: std.json.Value, cost: Option<f64>, graded: bool) -> std.Map<str, f64> {
+    let out: std.Map<str, f64> = std.Map.new()
+    for k in names_in(row) { if k != "rep" && k != "cost_usd" && finite(dig(row, [k.clone()])) is .Some(x) { out.insert(k.clone(), x) } }
+    if graded && text_at(row, "status") != "truncated" {
+        let g = dig(row, ["grade"])
+        if ratchet_mark_of(g) is .Some(x) { out.insert("score", x) }
+        for k in names_in(g) { if ratchet_mark_of(dig(g, [k.clone()])) is .Some(x) { out.insert(k.clone(), x) } }
+    }
+    if cost is .Some(x) { out.insert("cost_usd", x) }
+    out
+}
+
+priv fn ratchet_mark_of(v: std.json.Value) -> Option<f64> { match v.as_bool() { .Some(b) => .Some(if b { 1.0 } else { 0.0 }), .None => finite(v) } }
+
+/// The mean of a number over the rows of each case.
+priv fn by_case(rows: [std.Map<str, f64>], cases: [str], metric: str) -> std.Map<str, f64> {
+    let sums: std.Map<str, (f64, f64)> = std.Map.new()
+    for k in 0..rows.len() {
+        let x = rows[k].lookup(metric) ?? continue
+        let had = sums.lookup(cases[k]) ?? (0.0, 0.0)
+        sums.insert(cases[k].clone(), (had.0 + x, had.1 + 1.0))
+    }
+    let out: std.Map<str, f64> = std.Map.new()
+    for c in sums.keys_view() { let s = sums.lookup(c) ?? (0.0, 1.0); out.insert(c.clone(), s.0 / s.1) }
+    out
+}
+
+priv fn over(means: std.Map<str, f64>, ids: [str]) -> RatchetMean {
+    let values: Vec<f64> = []
+    for id in ids { if means.lookup(id) is .Some(x) { values.push(x) } }
+    mean_of(values)
+}
+
+priv fn against(new: std.Map<str, f64>, old: std.Map<str, f64>, ids: [str], way: str) -> RatchetDelta {
+    let apart: Vec<f64> = []
+    for id in ids { if new.lookup(id) is .Some(a) && old.lookup(id) is .Some(b) { apart.push(a - b) } }
+    let m = mean_of(apart)
+    let verdict = "flat"
+    if m.mean is .Some(mean) && m.half is .Some(half) {
+        let gain = if way == "higher" { mean } else { 0.0 - mean }
+        if gain - half > 0.0 { verdict = "up" } else if gain + half < 0.0 { verdict = "down" }
+    }
+    RatchetDelta { n: m.n, mean: m.mean, half: m.half, verdict }
+}
+
+// ---- check and gate
+
+/// Whether `variant` may run now, and how.
+pub fn Ratchet.check(r: Ratchet, root: str, variant: str) -> RatchetCheck needs { std.sys.Fs } fails { Failed } {
+    let number = if variant.starts_with("v") { variant[1..variant.len()].clone() } else { "" }
+    if variant != "baseline" && "${std.num.parse_u64(number) ?? 0}" != number || variant == "v0" { fail Failed { why: "a variant is baseline or v1, v2 and so on, not $variant" } }
+    let bad: Vec<str> = []
+    for s in r.standing(root) { if s.1 != "current" { bad.push("${s.0}: ${s.1}") } }
+    if !bad.is_empty() { fail Failed { why: "approvals are not current (${std.text.join(bad, ", ")}). A stale one means its files or its plan changed after the person approved them; call approve() for each stage again" } }
+    if r.baseline_inputs_sha is .Some(had) && r.digest(root, "inputs")? != had {
+        fail Failed { why: "the cases changed after the baseline was gated; the frozen split and the baseline no longer cover them. Start a new flow with init() under a new name" }
+    }
+    let n = r.rounds.len()
+    let next: str = if n == 0 { "baseline" } else { "v${r.rounds[n - 1].round + 1}" }
+    if !r.again(variant) && variant != next { fail Failed { why: "the next variant is $next, not $variant" } }
+    let folder = ratchet_folder(r.flow)?
+    let cases = r.train_ids.len() + r.test_ids.len()
+    let reps = r.reps ?? 1
+    let command = std.text.replace(std.text.replace(r.command ?? "", "{variant}", variant), "{flow_dir}", folder)
+    RatchetCheck { variant: variant.clone(), command, cases, reps, expected_rows: cases * reps, out_dir: "$folder/$variant" }
+}
+
+/// Whether the last round is this one and was to be run again.
+priv fn Ratchet.again(r: Ratchet, variant: str) -> bool {
+    let n = r.rounds.len()
+    n > 0 && r.rounds[n - 1].variant == variant && r.rounds[n - 1].decision == "rerun"
+}
+
+priv fn mean_shown(m: Option<RatchetMean>, metric: str) -> str {
+    let digits: u64 = if metric == "cost_usd" { 4 } else { 3 }
+    let s = m ?? return "–"
+    let mean = s.mean ?? return "–"
+    match s.half { .Some(h) => "${std.text.fmt_f64_fixed(mean, digits)} ±${std.text.fmt_f64_fixed(h, digits)}", .None => std.text.fmt_f64_fixed(mean, digits) }
+}
+
+pub fn Ratchet.table(r: Ratchet) -> str {
+    let none = "(no rounds gated yet)"
+    let goal = r.goal ?? return none
+    if r.rounds.is_empty() { return none }
+    let metrics: Vec<str> = [goal.target.clone()]
+    for m in goal.hold { if m != "cost_usd" { metrics.push(m.clone()) } }
+    metrics.push("cost_usd")
+    let head: Vec<str> = ["round", "variant", "change", "decision"]
+    for m in metrics { head.push("train $m"); head.push("test $m") }
+    let lines: Vec<str> = ["| ${std.text.join(head, " | ")} |", "|${std.text.join(["---" for _ in head], "|")}|"]
+    let best = match r.best { .Some(b) => b.variant.clone(), .None => "" }
+    for x in r.rounds {
+        let cells: Vec<str> = ["${x.round}", "${x.variant}${if x.variant == best { " ★" } else { "" }}", std.text.replace(x.change, "|", "\\|"), x.decision.clone()]
+        for m in metrics { cells.push(mean_shown(x.train.lookup(m), m)); cells.push(mean_shown(x.r#test.lookup(m), m)) }
+        lines.push("| ${std.text.join(cells, " | ")} |")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Reads the run of a variant, decides whether it stays, and keeps the round.
+pub fn Ratchet.gate(mut r: Ratchet, root: str, variant: str, change: str, at: str) -> RatchetGate needs { Machine } fails { Failed } {
+    let _ = r.check(root, variant)?
+    let goal = r.goal ?? fail Failed { why: "there is no goal" }
+    let reps = r.reps ?? 1
+    let folder = ratchet_folder(r.flow)?
+    let run = run_of(root, folder, variant)?
+    let ids = r.train_ids.clone()
+    for id in r.test_ids { ids.push(id.clone()) }
+    let warnings: Vec<str> = []
+
+    // Each case and rep has one row, or an error that stands for it. Two rows
+    // would count as more reps than there were.
+    let slots: std.Set<str> = std.Set.new()
+    let twice: Vec<str> = []
+    for row in run.rows { let s = slot_of(row); if !slots.insert(s.clone()) && !twice.contains(s) { twice.push(s) } }
+    if !twice.is_empty() { fail Failed { why: "$variant/results.jsonl has duplicate (case, rep) rows (${ratchet_listed(twice, 10)}); keep one row for each and gate again" } }
+    let failed: std.Set<str> = std.Set.new()
+    for row in run.errors { let _ = failed.insert(slot_of(row)) }
+    let (missing, errored): (Vec<str>, Vec<str>) = ([], [])
+    for id in ids { for rep in 0..reps {
+        let s = "$id#$rep"
+        if slots.contains(s) { continue }
+        if failed.contains(s) { errored.push(s) } else { missing.push(s) }
+    } }
+    if !missing.is_empty() { fail Failed { why: "$variant is incomplete: ${missing.len()} (case, rep) slots have no result or error row (${ratchet_listed(missing, 10)}${if missing.len() > 10 { ", …" } else { "" }})" } }
+    if variant == "baseline" && !errored.is_empty() { fail Failed { why: "the baseline has ${errored.len()} slots that only errored (${ratchet_listed(errored, 10)}); mend the harness and go on with the run until every slot is scored" } }
+    let leaked: Vec<str> = []
+    for t in run.traces { if traced(t) is .Some(id) && r.test_ids.contains(id) { leaked.push(t.clone()) } }
+    if !leaked.is_empty() { fail Failed { why: "$variant/traces holds transcripts of test cases (${ratchet_listed(leaked, 5)}). The runner must write them for train cases only; delete them, mend the runner and run again" } }
+
+    let rows: Vec<std.json.Value> = []
+    let strays: Vec<str> = []
+    for row in run.rows { let id = case_of(row); if ids.contains(id) { rows.push(row.clone()) } else if !strays.contains(id) { strays.push(id) } }
+    if !strays.is_empty() { warnings.push("${strays.len()} result ids are outside the split and were ignored") }
+    let unpriced: Vec<str> = []
+    let cases: Vec<str> = [case_of(x) for x in rows]
+    let numbers: Vec<std.Map<str, f64>> = []
+    for row in rows { numbers.push(ratchet_numbers_of(row, r.cost(row, mut unpriced), true)) }
+    if !unpriced.is_empty() { warnings.push("no price known for ${std.text.join(unpriced, ", ")}; give it with plan(prices={model: {in, out}}) to see the cost") }
+    let metrics: Vec<str> = [goal.target.clone()]
+    for m in goal.hold { if !metrics.contains(m) { metrics.push(m.clone()) } }
+    if !metrics.contains("cost_usd") { metrics.push("cost_usd") }
+    let (train, held): (std.Map<str, RatchetMean>, std.Map<str, RatchetMean>) = (std.Map.new(), std.Map.new())
+    for m in metrics { let means = by_case(numbers, cases, m); train.insert(m.clone(), over(means, r.train_ids)); held.insert(m.clone(), over(means, r.test_ids)) }
+    let truncated: u64 = 0
+    for row in rows { if text_at(row, "status") == "truncated" { truncated += 1 } }
+    if truncated > 0 { warnings.push("$truncated cut-off rows are left out of the quality means") }
+    if !run.errors.is_empty() { warnings.push("${run.errors.len()} error rows in errors.jsonl") }
+
+    let n = r.rounds.len()
+    let again = r.again(variant)
+    let number: u64 = if n == 0 { 0 } else if again { r.rounds[n - 1].round } else { r.rounds[n - 1].round + 1 }
+    let reasons: Vec<str> = []
+    let deltas: std.Map<str, RatchetBoth> = std.Map.new()
+    let lacking: Option<u64> = .None
+    let decision: str = ""
+    if variant == "baseline" {
+        measured(goal, train, held, variant, unpriced)?
+        decision = "baseline"
+        r.baseline_words(goal, numbers, cases, train, held, mut reasons, mut warnings)
+    } else if !errored.is_empty() {
+        decision = "rerun"
+        reasons.push("${errored.len()} slots only errored (${ratchet_listed(errored, 5)}); go on with $variant until every slot is scored, then gate it again")
+    } else {
+        let best = r.best ?? fail Failed { why: "there is no baseline" }
+        let old = run_of(root, folder, best.variant)?
+        let old_rows: Vec<std.json.Value> = [x.clone() for x in old.rows if ids.contains(case_of(x))]
+        let gaps = gaps_of(goal, rows, numbers, old_rows)
+        if !gaps.is_empty() {
+            // Most often a fault of the grader, so it gets another try without
+            // counting as a round; one that fills none of them ends it.
+            let before: Option<u64> = if again { r.rounds[n - 1].missing_metric_rows } else { .None }
+            let stuck = match before { .Some(b) => gaps.len() >= b, .None => false }
+            decision = if stuck { "revert" } else { "rerun" }
+            if !stuck { lacking = .Some(gaps.len()) }
+            let shown: Vec<str> = []
+            for g in gaps { if shown.len() < 10 { shown.push(g.clone()) } }
+            reasons.push("missing required metrics on ${gaps.len()}/${rows.len()} rows: ${std.text.join(shown, "; ")}${if gaps.len() > 10 { "; …" } else { "" }}; ${if stuck { "grading again did not supply them, so the change cannot be shown to hold" } else { "grade those slots again, then gate $variant again" }}")
+        } else {
+            measured(goal, train, held, variant, unpriced)?
+            let old_cases: Vec<str> = [case_of(x) for x in old_rows]
+            let old_numbers: Vec<std.Map<str, f64>> = []
+            let ignored: Vec<str> = []
+            for x in old_rows { old_numbers.push(ratchet_numbers_of(x, r.cost(x, mut ignored), true)) }
+            for m in metrics {
+                let (new_means, old_means) = (by_case(numbers, cases, m), by_case(old_numbers, old_cases, m))
+                deltas.insert(m.clone(), RatchetBoth { train: against(new_means, old_means, r.train_ids, goal.way(m)), r#test: against(new_means, old_means, r.test_ids, goal.way(m)) })
+            }
+            let (word, why) = judged_round(goal, deltas, variant, best.variant)?
+            decision = word
+            reasons.push(why)
+        }
+    }
+
+    if decision == "baseline" { r.baseline_inputs_sha = .Some(r.digest(root, "inputs")?) }
+    let score: Option<f64> = match held.lookup(goal.target) { .Some(m) => m.mean, .None => .None }
+    let round = RatchetRound { round: number, variant: variant.clone(), change: if variant == "baseline" { "baseline" } else { change.clone() }, decision: decision.clone(), reasons: reasons.clone(), train, r#test: held, errors: run.errors.len(), truncated, missing_metric_rows: lacking, at: at.clone() }
+    if again { r.rounds[n - 1] = round } else { r.rounds.push(round) }
+    r.current_round = number
+    if decision == "baseline" || decision == "keep" {
+        r.best = .Some(RatchetBest { round: number, variant: variant.clone(), test_score: score })
+        r.flat_rounds = 0
+    } else if decision == "revert" { r.flat_rounds += 1 }
+    let plateau = r.flat_rounds >= r.stop.plateau
+    let climbed: u64 = 0
+    for x in r.rounds { if x.variant != "baseline" { climbed += 1 } }
+    let done = plateau || (match r.stop.rounds { .Some(most) => climbed >= most, .None => false })
+    r.keep(root)?
+    let table = r.table()
+    ratchet_write(root, "$folder/status.md", "# ${r.flow}\n\n$table\n")?
+    RatchetGate { variant: variant.clone(), decision, reasons, warnings, deltas, best: r.best.clone(), plateau, done, table }
+}
+
+priv fn Ratchet.baseline_words(r: Ratchet, goal: RatchetGoal, numbers: [std.Map<str, f64>], cases: [str], train: std.Map<str, RatchetMean>, held: std.Map<str, RatchetMean>, mut reasons: Vec<str>, mut warnings: Vec<str>) {
+    let (a, b) = (train.lookup(goal.target) ?? RatchetMean { n: 0 }, held.lookup(goal.target) ?? RatchetMean { n: 0 })
+    if b.half is .Some(h) { reasons.push("test noise floor on ${goal.target}: ±${std.text.fmt_f64_fixed(h, 3)}") }
+    let unit = true
+    for x in numbers { if x.lookup(goal.target) is .Some(v) && (v < 0.0 || v > 1.0) { unit = false } }
+    let means = by_case(numbers, cases, goal.target)
+    let all = r.train_ids.clone()
+    for id in r.test_ids { all.push(id.clone()) }
+    if goal.direction == "higher" && unit && over(means, all).mean is .Some(m) && m >= 0.95 { warnings.push("the baseline's ${goal.target} is ${std.text.fmt_f64_fixed(m, 3)}: near the ceiling; aim at cost or latency, or add harder cases") }
+    if a.mean is .Some(am) && b.mean is .Some(bm) && a.half is .Some(ah) && b.half is .Some(bh) {
+        if (am - bm) * (am - bm) > ah * ah + bh * bh { warnings.push("the means of ${goal.target} on train and test differ beyond noise; the split may not be representative") }
+    }
+}
+
+/// A guardrail without numbers would read as flat and pass in silence.
+priv fn measured(goal: RatchetGoal, train: std.Map<str, RatchetMean>, held: std.Map<str, RatchetMean>, variant: str, unpriced: [str]) fails { Failed } {
+    if ratchet_counted(train, goal.target) == 0 && ratchet_counted(held, goal.target) == 0 { fail Failed { why: "no row carries the target metric ${goal.target}. A target is a key of the grade, `score` for a grade that is a yes/no or a number, `cost_usd`, or a field of the row that is a number" } }
+    let bare: Vec<str> = []
+    for m in goal.hold { if ratchet_counted(train, m) < 2 || ratchet_counted(held, m) < 2 { bare.push(m.clone()) } }
+    if !bare.is_empty() { fail Failed { why: "the guardrail ${std.text.join(bare, ", ")} has fewer than 2 measured cases on train or test in $variant${if unpriced.is_empty() { "" } else { " (models without a price; add plan(prices=…))" }}; the gate cannot hold what it cannot measure" } }
+}
+
+priv fn ratchet_counted(means: std.Map<str, RatchetMean>, metric: str) -> u64 { match means.lookup(metric) { .Some(m) => m.n, .None => 0 } }
+
+/// Rows without a number that the best round has for the same slot. A number
+/// that only some cases have is fine, and cost is looked after by `measured`.
+priv fn gaps_of(goal: RatchetGoal, rows: [std.json.Value], numbers: [std.Map<str, f64>], old: [std.json.Value]) -> Vec<str> {
+    let needed: Vec<str> = []
+    if goal.target != "cost_usd" { needed.push(goal.target.clone()) }
+    for m in goal.hold { if m != "cost_usd" && !needed.contains(m) { needed.push(m.clone()) } }
+    let at: std.Map<str, u64> = std.Map.new()
+    for k in 0..old.len() { at.insert(slot_of(old[k]), k) }
+    let out: Vec<str> = []
+    for k in 0..rows.len() {
+        let i = at.lookup(slot_of(rows[k])) ?? continue
+        let had = ratchet_numbers_of(old[i], .None, text_at(rows[k], "status") != "truncated")
+        let gone: Vec<str> = []
+        for m in needed { if had.contains(m) && !numbers[k].contains(m) { gone.push(m.clone()) } }
+        if !gone.is_empty() { out.push("${slot_of(rows[k])}: missing ${std.text.join(gone, ", ")}") }
+    }
+    out.sort()
+    out
+}
+
+/// `keep`, `revert` or `rerun`, and why.
+priv fn judged_round(goal: RatchetGoal, deltas: std.Map<str, RatchetBoth>, variant: str, best: str) -> (str, str) fails { Failed } {
+    let (few, worse): (Vec<str>, Vec<str>) = ([], [])
+    for m in goal.hold {
+        let d = deltas.lookup(m) ?? continue
+        if d.train.n < 2 || d.r#test.n < 2 { few.push(m.clone()) }
+        if d.train.verdict == "down" || d.r#test.verdict == "down" { worse.push(m.clone()) }
+    }
+    if !few.is_empty() { fail Failed { why: "the guardrail ${std.text.join(few, ", ")} has fewer than 2 cases measured in both $variant and $best on train or test; the gate cannot compare it" } }
+    if !worse.is_empty() { return ("revert", "guardrail regressed vs $best: ${std.text.join(worse, ", ")}") }
+    let d = deltas.lookup(goal.target) ?? fail Failed { why: "the target was not measured" }
+    let (train, held) = (d.train.verdict.clone(), d.r#test.verdict.clone())
+    if train == "down" || held == "down" { return ("revert", "${goal.target} regressed vs $best") }
+    if train == "up" && held == "up" { return ("keep", "${goal.target} improved on train and test vs $best") }
+    if train == "up" { return ("revert", "overfit suspect: train improved but test is flat vs $best") }
+    if held == "up" { return ("rerun", "test improved but train did not; append reps to $variant and $best, then gate $variant again") }
+    ("revert", "no change outside noise vs $best")
+}
+
+pub fn Ratchet.view(r: Ratchet, root: str, variant: str) -> RatchetView needs { Machine } fails { Failed } {
+    let goal = r.goal ?? fail Failed { why: "set a goal with plan() before reading the train view" }
+    if variant.contains("/") || variant.contains("..") { fail Failed { why: "a variant is baseline or v1, v2 and so on, not $variant" } }
+    let folder = ratchet_folder(r.flow)?
+    let run = run_of(root, folder, variant)?
+    let history: std.Map<str, std.Map<str, Option<f64>>> = std.Map.new()
+    for id in r.train_ids { history.insert(id.clone(), std.Map.new()) }
+    for x in r.rounds {
+        let rows: Vec<std.json.Value> = [y.clone() for y in run_of(root, folder, x.variant)?.rows if r.train_ids.contains(case_of(y))]
+        let ignored: Vec<str> = []
+        let numbers: Vec<std.Map<str, f64>> = []
+        for y in rows { numbers.push(ratchet_numbers_of(y, r.cost(y, mut ignored), true)) }
+        let means = by_case(numbers, [case_of(y) for y in rows], goal.target)
+        for id in r.train_ids {
+            let had = history.lookup(id) ?? std.Map.new()
+            had.insert(x.variant.clone(), means.lookup(id))
+            history.insert(id.clone(), had)
+        }
+    }
+    let traces: Vec<str> = []
+    for t in run.traces { if traced(t) is .Some(id) && r.train_ids.contains(id) { traces.push("$folder/$variant/traces/$t") } }
+    RatchetView { variant: variant.clone(), rows: [x.clone() for x in run.rows if r.train_ids.contains(case_of(x))], traces, history }
+}

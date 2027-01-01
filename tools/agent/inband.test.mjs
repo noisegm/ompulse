@@ -73,18 +73,21 @@ test("a model without tool support is given the tools as text", async (t) => {
   assert.match(last(l.asked[1].body).content, /1\thello/);
 });
 
-test("tools.textToolCalls: a call a Qwen model writes as words runs; off, it does not", async (t) => {
+test("tools.textToolCalls: a call a Qwen model writes as words runs only when allowed", async (t) => {
   const l = await lab(t, [{ say: written.hermes }, { say: "seen" }]);
+  configure(l, { tools: { textToolCalls: true } });
   const ran = await l.pipe("look\n", "--model", "qwen3");
   assert.equal(ran.code, 0, ran.err);
   assert.ok(l.asked[0].body.tools.length);
   assert.equal(last(l.asked[1].body).role, "tool");
   assert.match(last(l.asked[1].body).content, /1\thello/);
 
-  const off = await lab(t, [{ say: written.hermes }]);
-  configure(off, { tools: { textToolCalls: false } });
-  await off.pipe("look\n", "--model", "qwen3");
-  assert.equal(off.asked.length, 1);
+  for (const tools of [{}, { textToolCalls: false }]) {
+    const off = await lab(t, [{ say: written.hermes }]);
+    configure(off, { tools });
+    await off.pipe("look\n", "--model", "qwen3");
+    assert.equal(off.asked.length, 1);
+  }
 });
 
 test("edit.recoverInlineEdits: an edit written in the reply is made", async (t) => {
@@ -151,7 +154,7 @@ test("a call written as words passes the same approval, plan and sandbox checks"
     [{}, "go\n", bash("touch ../outside.txt"), /not permitted|denied|read-only/i],
   ]) {
     const l = await lab(t, [{ say }, { say: "done" }]);
-    configure(l, settings);
+    configure(l, { ...settings, tools: { textToolCalls: true, ...settings.tools } });
     const ran = await l.pipe(input, "--model", "qwen3");
     assert.equal(ran.code, 0, ran.err);
     assert.match(last(l.asked[1].body).content, expected);
@@ -175,7 +178,7 @@ test("a call that is only quoted does not run", async (t) => {
     "The file holds:\n```\n*** Begin Patch\n*** Add File: made.txt\n+x\n*** End Patch\n```",
   ]) {
     for (const [more, settings] of [
-      [["--model", "qwen3"], {}],
+      [["--model", "qwen3"], { tools: { textToolCalls: true } }],
       [[], { tools: { format: "hermes" } }],
     ]) {
       const l = await lab(t, [{ say }, { say: "done" }]);
@@ -191,6 +194,7 @@ test("a call that is only quoted does not run", async (t) => {
 test("a call whose own text holds a code fence still runs", async (t) => {
   const say = `Writing it.\n${asCall("write", { path: "doc.md", content: "```\ncode\n```\n" })}`;
   const l = await lab(t, [{ say }, { say: "done" }]);
+  configure(l, { tools: { textToolCalls: true } });
   await l.pipe("go\n", "--model", "qwen3");
   assert.equal(readFileSync(join(l.src, "doc.md"), "utf8"), "```\ncode\n```\n");
 });

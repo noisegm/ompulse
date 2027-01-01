@@ -4,7 +4,7 @@ namespace agent
 // own. A name that is neither is refused, and in a file it is warned of.
 
 // (omp's name, ours, the type, the choices of an enum between bars)
-priv const START_CHECKS: [(str, str, str, str); 721] = [
+priv const START_CHECKS: [(str, str, str, str); 722] = [
     ("act.enabled", "act.enabled", "enum", "auto|on|off"),
     ("advisor.continueSeverity", "advisor.continue_severity", "enum", "nit|concern|blocker"),
     ("advisor.enabled", "advisor.enabled", "boolean", ""),
@@ -460,7 +460,7 @@ priv const START_CHECKS: [(str, str, str, str); 721] = [
     ("read.summarize.unfoldLimit", "read.summarize.unfoldLimit", "number", ""),
     ("read.summarize.unfoldUntil", "read.summarize.unfoldUntil", "number", ""),
     ("read.toolResultPreview", "read.toolResultPreview", "boolean", ""),
-    ("readLineNumbers", "readLineNumbers", "boolean", ""),
+    ("readLineNumbers", "read.lineNumbers", "boolean", ""),
     ("recap.enabled", "recap.enabled", "boolean", ""),
     ("recap.idleSeconds", "recap.idleSeconds", "number", ""),
     ("repetitionPenalty", "sampling.repetition_penalty", "number", ""),
@@ -665,6 +665,7 @@ priv const START_CHECKS: [(str, str, str, str); 721] = [
     ("tools.maxTimeout", "tools.maxTimeout", "number", ""),
     ("tools.outputMaxColumns", "tools.outputMaxColumns", "number", ""),
     ("tools.restrictedFolders", "tools.restrictedFolders", "array", ""),
+    ("tools.textToolCallModels", "tools.textToolCallModels", "record", ""),
     ("tools.textToolCalls", "tools.textToolCalls", "boolean", ""),
     ("topK", "sampling.top_k", "number", ""),
     ("topP", "sampling.top_p", "number", ""),
@@ -945,6 +946,40 @@ priv fn start_unknown(name: str) -> str {
     if near.is_empty() { "Unknown setting: $name" } else { "Unknown setting: $name (did you mean $near?)" }
 }
 
+/// omp's settings that are checked and kept, but that nothing here reads yet,
+/// each with what does something like it, if there is any.
+priv const START_UNREAD: [(str, str); 25] = [
+    ("auth.unpausedProviders", ""),
+    ("claudeResets.autoRedeem5h", ""),
+    ("claudeResets.autoRedeemFable", ""),
+    ("claudeResets.autoRedeemWeekly", ""),
+    ("claudeResets.keepCredits", ""),
+    ("claudeResets.minBlockedMinutes", ""),
+    ("claudeResets.salvageHorizonHours", ""),
+    ("codexResets.autoRedeem5h", ""),
+    ("codexResets.autoRedeemWeekly", ""),
+    ("codexResets.expirySalvage", ""),
+    ("codexResets.keepCredits", ""),
+    ("codexResets.minBlockedMinutes", ""),
+    ("codexResets.salvageHorizonHours", ""),
+    ("compaction.spotlightTargetTokens", ""),
+    ("mnemopi.embeddingApiKey", "the key of the provider that bank.embed names"),
+    ("mnemopi.embeddingApiUrl", "bank.embed, as PROVIDER/MODEL"),
+    ("mnemopi.embeddingModel", "bank.embed, as PROVIDER/MODEL"),
+    ("mnemopi.llmApiKey", "the key of the provider that memory.worker names"),
+    ("mnemopi.llmBaseUrl", "memory.worker, as PROVIDER/MODEL"),
+    ("shellMinimizer.legacyFilters", ""),
+    ("spotlight.experiment.enabled", ""),
+    ("spotlight.experiment.holdout", ""),
+    ("spotlight.experiment.scoreFree", ""),
+    ("spotlight.experiment.tools", ""),
+    ("tui.codexResetFireworks", ""),
+]
+
+priv fn start_unread(name: str, instead: str) -> str {
+    "$name has no effect here yet${if instead.is_empty() { "" } else { "; use $instead" }}"
+}
+
 /// Says once, as the program starts, which names in the settings files nothing
 /// reads. They do no harm and are no error.
 pub fn start_warn_unknown() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -953,6 +988,10 @@ pub fn start_warn_unknown() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         let strays: Vec<str> = []
         for k in names_in(v) { start_strays(v.get(k) ?? std.json.Value.Null, k, mut strays) }
         for name in strays { std.sys.Stdio.eprintln("agent: $path: ${start_unknown(name)}") }
+        for (name, instead) in START_UNREAD {
+            let at: Vec<str> = [x.clone() for x in std.text.split(name, ".")]
+            if !(dig(v, at) is .Null) { std.sys.Stdio.eprintln("agent: $path: ${start_unread(name, instead)}") }
+        }
     }
 }
 
@@ -980,6 +1019,7 @@ pub fn start_checked(key: str, value: str, held: bool) -> (str, str) needs { std
         return (key.clone(), value.clone())
     }
     if value.is_empty() { return (name.clone(), "") }
+    for (unread, instead) in START_UNREAD { if name == unread { std.sys.Stdio.eprintln("agent config: ${start_unread(name, instead)}") } }
     let word: str = read.as_str() ?? value.clone()
     let written: str = match kind.clone() {
         "boolean" => if one_of(["true", "yes", "on", "1"], word) { "true" } else if one_of(["false", "no", "off", "0"], word) { "false" } else { fail Failed { why: "Invalid boolean value: $value. Use true/false, yes/no, on/off, or 1/0" } },

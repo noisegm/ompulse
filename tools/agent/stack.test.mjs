@@ -131,11 +131,11 @@ test("an engine installed in a folder of its own finds flywheel in ~/.local/bin"
   const engine = join(l.root, "engine");
   mkdirSync(engine);
   mkdirSync(join(l.root, ".local/bin"), { recursive: true });
-  copyFileSync(BIN, join(engine, "code-agent"));
+  copyFileSync(BIN, join(engine, "ompulse"));
   copyFileSync(FLYWHEEL, join(l.root, ".local/bin/flywheel"));
   const env = { ...l.env, HOME: l.root };
   delete env.FLYWHEEL_BIN;
-  const r = spawnSync(join(engine, "code-agent"), ["project", "--dir", l.src, "--next"], {
+  const r = spawnSync(join(engine, "ompulse"), ["project", "--dir", l.src, "--next"], {
     env,
     encoding: "utf8",
   });

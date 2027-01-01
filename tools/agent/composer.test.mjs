@@ -264,3 +264,20 @@ test("Blood Chat TSP shows AI ghost text, accepts Right and cycles Tab over the 
   assert.equal(l.asked.length, 8);
   ui.type("\x15/quit\r");
 });
+
+test("Blood Chat is sent the to-do list, and another terminal is not", async (t) => {
+  for (const app of [true, false]) {
+    const todo = ["todo", { op: "init", items: ["write x", "test x"] }];
+    const l = await lab(t, [{ calls: [todo] }, { say: "listed" }]);
+    const seen = { TERM_PROGRAM: "BloodTerminal", BTERM_OMP_HOME: "1", BTERM_OMP_TSP: "1" };
+    Object.assign(l.env, app ? seen : {});
+    const ui = await typing(t, l, "chat", l.src, "--engine", "local", "--model", "m", "--url", l.url);
+    await ui.see(app ? /"k":"editor"/ : /Ask a question/);
+    ui.type("plan it\r");
+    // The list is JSON within a property of the frame.
+    if (app) await ui.see(/\\"kind\\":\\"todo\\",\\"name\\":\\"write x\\".*\\"state\\":\\"(open|running)\\"/);
+    else await ui.see(/listed/);
+    assert.equal(ui.all().includes('\\"kind\\":\\"todo\\"'), app);
+    ui.type("\x15/quit\r");
+  }
+});

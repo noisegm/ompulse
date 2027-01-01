@@ -8,12 +8,15 @@ priv const PANEL_ROWS: u64 = 8
 /// When the closed list is taken off the screen, in nanoseconds of the wall
 /// clock; 0 while steps are left, without a list, or when it stays.
 pub fn Talk.todo_hides(t: Talk) -> i64 needs { Machine } {
-    let items = t.shop.steps().items
+    t.shop.steps_hide(t.set.number(-1.0, "tasks", "todoClearDelay", 60.0))
+}
+
+pub fn Shop.steps_hide(s: Shop, delay: f64) -> i64 needs { Machine } {
+    let items = s.steps().items
     if items.is_empty() { return 0 }
     for x in items { if x.state == "open" || x.state == "doing" { return 0 } }
-    let delay = t.set.number(-1.0, "tasks", "todoClearDelay", 60.0)
     if delay < 0.0 { return 0 }
-    let at = (std.sys.Fs.stat(std.path.join(t.mind.desk, "todo.json")) ?? return 0).modified.ns
+    let at = (std.sys.Fs.stat(std.path.join(s.desk(), "todo.json")) ?? return 0).modified.ns
     at + (delay * 1e9).to_i64()
 }
 

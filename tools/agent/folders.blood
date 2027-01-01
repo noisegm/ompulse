@@ -1,0 +1,100 @@
+namespace agent
+
+// `/add-dir`, `/remove-dir` and `/dirs`: the folders beside the project that
+// the tools may change. `/changelog`: what is new in this program.
+
+/// A path as a shell or the Finder gives it: in quotes, or with `\` before
+/// what is special.
+priv fn pasted_path(given: str) -> str {
+    let t = std.text.trim(given)
+    if t.len() > 1 && (t.byte(0) == 34 || t.byte(0) == 39) && t.byte(t.len() - 1) == t.byte(0) { return t[1..t.len() - 1].clone() }
+    let out: str = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    while k + 1 < t.len() {
+        if t.byte(k) != 92 { k += 1; continue }
+        out.push(t[from..k])
+        from = k + 1
+        // What follows is kept, also when it is a backslash.
+        k += 2
+    }
+    out.push(t[from..t.len()])
+    out
+}
+
+/// The same from the project, or from home after `~/`.
+priv fn Talk.folder_meant(t: Talk, given: str) -> str needs { std.sys.Env } {
+    let p = pasted_path(given)
+    if p == "~" || p.starts_with("~/") { return std.path.normalize(std.path.join(std.sys.Env.var("HOME") ?? "/", p[std.num.min(2, p.len())..p.len()].clone())) }
+    std.path.normalize(if p.starts_with("/") { p } else { std.path.join(t.kept.root, p) })
+}
+
+priv fn Talk.folders_shown(t: Talk) -> str {
+    let out: str = "Folders the tools may change:\n  ${plain(t.kept.root)} (the project)\n"
+    for a in t.kept.also { out.push("  ${plain(a)}\n") }
+    out
+}
+
+pub fn Talk.folders(mut t: Talk, word: str, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if word == "/dirs" || rest.is_empty() {
+        if word == "/remove-dir" { fail Failed { why: "it is /remove-dir FOLDER; /dirs lists them" } }
+        v.say(t.folders_shown())?
+        return
+    }
+    let meant = t.folder_meant(rest)
+    if word == "/remove-dir" {
+        // One that is gone by now can be taken out by its name.
+        let at = std.sys.Fs.resolve(meant) ?? meant
+        if at == t.kept.root { fail Failed { why: "that is the project itself; /move goes to another" } }
+        let left: Vec<str> = [a.clone() for a in t.kept.also if a != at]
+        if left.len() == t.kept.also.len() { fail Failed { why: "$at is not one of them; /dirs lists them" } }
+        t.kept.also = left
+    } else {
+        let at = std.sys.Fs.resolve(meant) ?? fail Failed { why: "there is no folder $meant" }
+        if !((std.sys.Fs.stat(at) ?? fail Failed { why: "there is no folder $at" }).kind is .Dir) { fail Failed { why: "$at is not a folder" } }
+        if at == (std.sys.Env.var("HOME") ?? "") || at == "/" { fail Failed { why: "that is too much; name a project" } }
+        if at == t.kept.root || t.kept.also.contains(at) { v.say("${DIM}the tools may change ${plain(at)} already$OFF\n")?; return }
+        t.kept.also.push(at)
+    }
+    t.shop.also = t.kept.also.clone()
+    t.settle()?
+    v.say(t.folders_shown())?
+}
+
+/// `/changelog [full | last [N]]`. We are built from our source, so its commits
+/// are the notes: by release where it has tags, else by day.
+pub fn changelog_said(me: str, rest: str) -> str needs { Machine } fails { Failed } {
+    let usage = Failed { why: "it is /changelog [full | last [N]]" }
+    let words: Vec<str> = [w.clone() for w in std.text.split(rest, " ") if !w.is_empty()]
+    let most: u64 = 1
+    if words.len() > 0 && words[0] == "full" { if words.len() > 1 { fail usage }; most = 1_000_000 } else if words.len() > 0 {
+        if words[0] != "last" || words.len() > 2 { fail usage }
+        if words.len() == 2 { most = std.num.parse_u64(words[1]) ?? fail usage }
+        if most == 0 { fail usage }
+    }
+    let source = start_source(me) ?? fail Failed { why: "this program is not in the folder it was built from, so its notes are not here" }
+    let parts: Vec<str> = []
+    let tags = std.text.lines(start_git_said(source, ["tag", "--list", "v[0-9]*", "--sort=-v:refname", "--merged", "HEAD"]))
+    if tags.is_empty() {
+        let day = ""
+        for line in std.text.lines(start_git_said(source, ["log", "--no-merges", "--format=%cs %s", "--", "."])) {
+            if line.len() < 11 { continue }
+            if line[0..10] != day {
+                if parts.len() == most { break }
+                day = line[0..10].clone()
+                parts.push("## $day\n")
+            }
+            parts[parts.len() - 1].push("\n- ${line[11..line.len()]}")
+        }
+    } else {
+        for k in 0..tags.len() + 1 {
+            if parts.len() == most { break }
+            let (new, old) = (if k == 0 { "HEAD" } else { tags[k - 1].clone() }, if k < tags.len() { "${tags[k]}.." } else { "" })
+            let said = start_git_said(source, ["log", "--no-merges", "--format=- %s", "$old$new", "--", "."])
+            if k == 0 && said.is_empty() { continue }
+            parts.push("## ${if k == 0 { "Not released yet" } else { "$new (${start_git_said(source, ["log", "-1", "--format=%cs", new.clone()])})" }}\n\n${if said.is_empty() { "- nothing in this program" } else { said }}")
+        }
+    }
+    if parts.is_empty() { fail Failed { why: "the source folder has no commits to show" } }
+    std.text.join(parts, "\n\n")
+}

@@ -49,7 +49,7 @@ pub struct Answer {
 /// OMB agent_loop.take_messages / take_last_messages, adapted to the native
 /// mail and terminal transports. Only explicit steering can extend a text-only
 /// answer. Ordinary terminal input belongs to chat.follow_up_mode at that point.
-priv fn Mind.take_steering(me: Mind, messages: [str], mut sides: Vec<str>, aside_typed: bool, tools: bool, mut v: View) -> Vec<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn Mind.take_steering(me: Mind, s: Shop, messages: [str], mut sides: Vec<str>, aside_typed: bool, tools: bool, mut v: View) -> Vec<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let more: Vec<str> = []
     if Halt.asked() || !Addons.noted("abort").is_empty() { return more }
     while next_post(me.desk) is .Some(line) {
@@ -66,6 +66,12 @@ priv fn Mind.take_steering(me: Mind, messages: [str], mut sides: Vec<str>, aside
         v.rest()?
         v.tells(Fed { kind: "ask", text: line.clone() })
         v.say("› ${plain(line)}\n")?
+        if is_tangent(std.text.trim(line)) {
+            // Work of its own; the model that is at it hears nothing of it.
+            let went = try s.tangent(tangent_work(line))
+            v.tangent_said(match went { .Ok(x) => x.clone(), .Err(e) => e.why.clone() })?
+            continue
+        }
         if tools && aside_typed && !line.starts_with("/") {
             let steer = me.answered_beside(messages, mut sides, line, mut v)?
             if !steer.is_empty() { more.push("{\"role\":\"user\",\"content\":${std.json.encode(steer)}}") }
@@ -342,7 +348,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             if !a.whole { fail Failed { why: if a.why.is_empty() { "the answer broke off" } else { a.why.clone() } } }
             // A steer may have arrived during a text-only response or from
             // turn_end. Keep it inside this run and its existing budget.
-            let pending = me.take_steering(messages, mut sides, false, false, mut v)?
+            let pending = me.take_steering(s, messages, mut sides, false, false, mut v)?
             if !pending.is_empty() {
                 let veil = veil_of(s.root)
                 let sent = [veil.hide(x) for x in pending]
@@ -418,7 +424,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
         let answered = more.len()
         for x in a.start_unheard { more.push(x.clone()) }
         if a.start_heard.is_empty() {
-            for item in me.take_steering(messages, mut sides, aside_typed, true, mut v)? { more.push(item.clone()) }
+            for item in me.take_steering(s, messages, mut sides, aside_typed, true, mut v)? { more.push(item.clone()) }
         }
         if !called.is_empty() { me.caption_step(s.root, a.said, called, answers, mut v)? }
         if listed.after(me.how.upkeep, called, s.open_steps()) is .Some(note) { more.push("{\"role\":\"user\",\"content\":${std.json.encode(note)}}") }
@@ -577,7 +583,9 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
         match got {
             .Ok(got) => {
                 let a = got
-                inband_take(m.how.inband, c, tools, mut a)
+                if !a.calls.is_empty() { m.text_calls_needless(c) }
+                let tried = inband_take(m.how.inband, c, tools, m.text_calls(c), mut a)
+                if !tried.is_empty() && m.text_calls_asked(c, tried, mut v)? { let _ = inband_take(m.how.inband, c, tools, true, mut a) }
                 // In a dialect nothing was shown while it wrote: only the words, not the calls.
                 if !inband_dialect(m.how.inband.format, c.model, c.bare).is_empty() && !a.said.is_empty() { v.speak(a.said)?; v.rest()? }
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":true,\"attempt\":$tries}")? }
@@ -609,7 +617,7 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
                     tries += 1
                     ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
                     v.say("${DIM}the server failed; trying again ($tries of ${r.most}) in ${ms} ms$OFF\n")?
-                    if !pause_ms(ms) { fail Failed { why: "stopped" } }
+                    if !retry_pause(m.desk, ms) { fail Failed { why: "stopped" } }
                     continue
                 }
                 if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":false,\"attempt\":$tries,\"finalError\":${std.json.encode(clip(e.why, 300))}}")? }

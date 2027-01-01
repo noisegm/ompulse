@@ -57,12 +57,27 @@ pub fn Talk.review_plan(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio
 pub fn Talk.between_rounds(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
     t.looped += 1
     let order: str = match t.set.word("", "loop", "mode", "prompt") { "compact" => "/compact", "reset" => "/new", _ => "" }
-    if t.looped == 1 || order.is_empty() { return }
+    if t.looped == 1 || order.is_empty() { t.loop_begins(v)?; return }
     let left = t.rounds
     let ask = t.again_ask.clone()
     if (try t.command(order, "", mut v)) is .Err(e) { v.say("${DIM}${plain(e.why)}$OFF\n")? }
     t.rounds = left
     t.again_ask = ask
+    t.loop_begins(v)?
+}
+
+/// Tells a program at the other end of a round of `/loop` that begins.
+priv fn Talk.loop_begins(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !(v.wire is .None) { v.event("loop", "", ",\"loop\":${t.loop_state(t.rounds.saturating_sub(1), true)}")? }
+}
+
+/// Loop mode as omp's RPC mode has it, with `left` rounds to come; `null` when
+/// it is off.
+pub fn Talk.loop_state(t: Talk, left: u64, running: bool = false) -> str {
+    if !running && (t.rounds == 0 || t.every > 0) { return "null" }
+    let phase = if t.broke { "paused" } else if !running && t.again_ask.is_empty() { "waiting" } else { "running" }
+    let condition = if t.loop_check.is_empty() { "" } else { ",\"condition\":{\"command\":${std.json.encode(t.loop_check)},\"until\":${t.loop_until}}" }
+    "{\"state\":\"$phase\",\"limit\":{\"kind\":\"iterations\",\"initial\":${left + t.looped},\"remaining\":$left}$condition}"
 }
 
 /// With `plan.autosave` a plan that is carried out is kept in a file, in

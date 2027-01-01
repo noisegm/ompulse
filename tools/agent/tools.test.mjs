@@ -476,3 +476,21 @@ test("files are formatted on change, and only the chosen tools are there", async
   assert.match((await s.call("bash", { command: "echo hi" })).text, /there is no tool bash/);
   assert.deepEqual(await names(shop(t, ["--tools", "read, glob"])), ["read", "glob"]);
 });
+
+test("ffmpeg previews audio, numbered video frames and timestamps", async (t) => {
+  const s = shop(t);
+  const make = (...args) => execFileSync("ffmpeg", ["-v", "error", ...args], { cwd: s.src });
+  make("-f", "lavfi", "-i", "sine=duration=0.12", "tone.wav");
+  make("-f", "lavfi", "-i", "testsrc2=size=96x64:rate=4:duration=2", "-c:v", "mpeg4", "clip.mp4");
+  const read = async (path) => {
+    const result = await s.call("read", { path });
+    assert.equal(result.part?.mimeType, "image/jpeg", result.text);
+    return result.part.data;
+  };
+  await read("tone.wav");
+  const start = await read("clip.mp4:0");
+  const later = await read("clip.mp4:0:01");
+  assert.notEqual(start, later);
+  assert.equal(await read("clip.mp4:0.5"), await read("clip.mp4:2"));
+  assert.equal(await read("clip.mp4:4"), later);
+});

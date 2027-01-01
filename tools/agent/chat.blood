@@ -227,7 +227,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
     let handed = false
     defer { if !handed { session_release(name, lease) } }
     // Before anything of a pack is loaded.
-    if !again && !isolated_project() { ask_overrides(root)? }
+    if !again && !project_ignored() { ask_overrides(root)? }
     // Before the model is looked for, since an extension may serve it.
     let loaded: Result<str, Failed> = try ext_load(desk, root, w.extensions, w.flags, Person.there())
     let unloaded = match loaded { .Ok(_) => "", .Err(e) => e.why.clone() }
@@ -244,7 +244,7 @@ priv fn open_talk(w: Wish, screen: bool = false) -> Talk needs { Machine, std.sy
             // An imported default may belong only to OMP. Leave this implicit
             // first launch disconnected, without routing it to the fallback URL.
             unresolved = e.why.ends_with(" requires the omp engine or a configured local provider")
-            if interactive_setup && (unresolved || e.why.starts_with("no key for ") || e.why.starts_with("sign in first with code-agent login ")) { needs_login = true } else {
+            if interactive_setup && (unresolved || e.why.starts_with("no key for ") || e.why.starts_with("sign in first with ompulse login ")) { needs_login = true } else {
                 let why = e.why.clone()
                 if !again { let _ = try std.sys.Fs.remove_tree(desk) }
                 fail Failed { why }
@@ -436,6 +436,9 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
     for n in status_unknown(t.set) { v.say("${DIM}statusLine: there is no segment ${plain(n)}$OFF\n")? }
     Addons.note("picking_keys", picking_keys()?)
     for said in line.bind()? { v.say("${DIM}keybindings: ${plain(said)}$OFF\n")? }
+    Addons.note("queue_keys", std.text.join([r.0.clone() for r in line.remap if r.1 == "\r"], "\n"))
+    Addons.note("omp_desk", if native { t.mind.desk.clone() } else { "" })
+    Addons.note("omp_root", t.kept.root)
     Addons.note("omp_cycle", if native && omp_cycle_bound(line) { "on" } else { "" })
     t.ext_begin(mut v)?
     if v.screen && links_on(t.set) && ext_hears(t.mind.desk, "assistant_text") { v.renders = t.mind.desk.clone() }
@@ -455,6 +458,13 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         if v.full.on { line.full = v.full.clone(); v.full.on = false }
         if !unfolded { line.full.thoughts = false }
         t.ext_settle(mut v)?
+        for x in t.shop.tangents_over() {
+            let told = t.shop.tangent_told(x)
+            if native && line.dock_seq > 0 {
+                line.events.push(OmpEventBlock { kind: "tan", text: plain(told), state: "done" })
+                line.home = true
+            } else { v.say("${plain(told)}\n")? }
+        }
         let text: str = ""
         let typed_ask: str = ""
         let from_editor = false
@@ -489,7 +499,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
             // did not steer it is asked as one.
             if v.screen && t.set.word("", "chat", "follow_up_mode", "one-at-a-time") == "all" {
                 let queued: Vec<str> = []
-                while Person.sent() is .Some(line) { queued.push(line.clone()) }
+                while Person.sent() is .Some(line) { if is_tangent(std.text.trim(line)) { v.say("$DIM${plain(t.shop.tangent(tangent_work(line))?)}$OFF\n")? } else { queued.push(line.clone()) } }
                 if !queued.is_empty() { t.first = std.text.join(queued, "\n"); continue }
             }
             let got = if v.screen { type_line(mut line, typed, t.kept.root, t.mind.desk, commands, due, foot, t.mind.me, t.writing())? } else { match next_line(mut input)? { .Some(l) => Typed.Text { text: l.clone() }, .None => Typed.End } }
@@ -507,6 +517,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 },
                 .End => if v.screen && t.ext_stays(v)? { continue } else if !v.screen && t.shop.job_owed() { text = "A background job has ended or has something to report." } else { break },
                 .Due => {
+                    if tangent_waits(t.mind.desk) { continue }
                     let now = std.sys.Clock.wall().ns
                     if scheduled > 0 && now >= scheduled {
                         next_at = now + t.every.to_i64() * 1_000_000_000
@@ -624,7 +635,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
                 } else if line.dock_seq > 0 {
                     line.events = []
                     line.event_base = 0
-                    line.show_dock(OmpDock { text: "", cursor: 0, ghost: "", chat: true, busy: true, choices: [], selected: 0, hints: [] })?
+                    line.show_dock(OmpDock { text: "", cursor: 0, ghost: "", chat: true, busy: true, work: omp_work(), choices: [], selected: 0, hints: [] })?
                 }
                 t.tell_bar("streaming")
             }
@@ -662,7 +673,7 @@ pub fn Talk.go_on(given: Talk, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>>, 
         let at = std.text.find(words, " ") ?? words.len()
         let rest = std.text.trim(words[at..words.len()])
         // Keep local reports in the editor transcript, out of model history.
-        if native && line.dock_seq > 0 && one_of(["/project", "/knowledge"], words[0..at]) {
+        if native && line.dock_seq > 0 && one_of(["/project", "/knowledge", "/tan"], words[0..at]) {
             line.events.push(OmpEventBlock { kind: "user", text: plain(words), state: "done" })
             match (try local_page(mut t, words[0..at], rest)) {
                 .Ok(report) => line.events.push(OmpEventBlock { kind: words[1..at].clone(), text: plain(report), state: "done" }),
@@ -900,7 +911,8 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
     }
     prompt = veil.hide(prompt)
     if v.screen && at == 1 { prompt.push(picture_invitations(t.set)) }
-    let (began, paid_before) = (std.sys.Clock.wall().ns, t.paid())
+    let asked_at = std.sys.Clock.wall()
+    let (began, paid_before) = (asked_at.ns, t.paid())
     let asked_of = t.mind.model.clone()
     let went: Result<str, Failed> = if t.kept.engine is .Local { try t.mind.converse(t.shop, prompt, mut t.messages, mut v) } else { try t.elsewhere(prompt, mut v) }
     t.mind = mind
@@ -926,7 +938,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
             if !brief.is_empty() { t.kept.brief = ""; t.kept.other_way = ""; t.settle()? }
             v.rest()?
             v.show_embeds(t.set, t.shop)?
-            let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${t.running()}"
+            let under: str = "${usage_line(t.set, v.took(), note)}${if t.shop.looking { " · plan mode" } else { "" }}${if t.kept.precise { " · precise" } else { "" }}${t.running()}"
             if v.dock_seq > 0 && !under.is_empty() {
                 v.events.push(OmpEventBlock { kind: "status", state: "done", text: plain(under) })
                 v.publish_events()?
@@ -937,7 +949,7 @@ pub fn Talk.turn(mut t: Talk, text: str, mut v: View) needs { Machine, std.sys.S
         },
         .Err(e) => { v.rest()?; v.trouble = e.why.clone(); v.say("$RED${plain(e.why)}$OFF\n")?; v.tells(Fed { kind: "error", text: e.why.clone() }); tell("error", text, v.long() && t.set.word("", "error", "notify", "off") != "off") },
     }
-    append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era })}\n")?
+    append(std.path.join(t.mind.desk, "turns.jsonl"), "${std.json.encode(Exchange { asked: text.clone(), said: v.last.clone(), at, era, began: std.time.format_rfc3339(asked_at), ms: (std.sys.Clock.wall().ns - began).to_u64() / 1_000_000 })}\n")?
     if t.broke { if !v.aloud.is_empty() { hush(t.mind.desk) } }
     // Summed up in the middle of this turn: what was before it goes too.
     if t.mind.era() != era { t.collapse_shown(mut v, 1)? }
@@ -1003,6 +1015,7 @@ pub fn Talk.follow(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std
     if !t.goal.is_empty() { t.goal_keep()? }
     t.room_after(mut v)?
     t.remind(mut v)?
+    if t.kept.precise && !asked.is_empty() { t.correct_corners(asked[asked.len() - 1], mut v)? }
     t.capture(from, v)?
     t.ext_stop(mut v)?
 }

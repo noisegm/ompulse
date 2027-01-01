@@ -233,7 +233,7 @@ priv fn Shop.ask_engine(s: Shop, a: WebAsk, engine: str, keyless: bool) -> WebRe
         },
         "keenable" => {
             let (base, near) = a.at(engine, "https://api.keenable.ai/v1")
-            let (url, headers) = if key.is_empty() { ("$base/search/public", "${AS_JSON}header = \"X-Keenable-Title: code-agent\"\n") } else { ("$base/search", "$AS_JSON${head("X-API-Key", key)?}") }
+            let (url, headers) = if key.is_empty() { ("$base/search/public", "${AS_JSON}header = \"X-Keenable-Title: ompulse\"\n") } else { ("$base/search", "$AS_JSON${head("X-API-Key", key)?}") }
             hits_from((s.fetch(url, headers, "{\"query\":$sifted$filters}", near, a.seconds)?).1, ["results"], mut f.hits)
         },
         "jina" => {

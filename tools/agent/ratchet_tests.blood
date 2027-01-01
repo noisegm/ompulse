@@ -1,0 +1,200 @@
+namespace agent
+
+// The gate of `/ratchet` against made-up runs: ten cases of one kind, one rep.
+
+priv fn cases_of_ten() -> Vec<str> { ["case_$k" for k in 0..10] }
+
+priv fn put(root: str, file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.path.join(root, file)
+    std.sys.Fs.make_dir_all(std.path.parent(at) ?? root)?
+    std.sys.Fs.write_atomic(at, text)?
+}
+
+/// A flow with its goal and its split, not yet approved.
+priv fn flow_at(root: str, goal: str) -> Ratchet needs { Machine } fails { Failed, std.sys.IoError } {
+    put(root, "eval/cases.jsonl", std.text.join(["{\"id\":\"$c\"}" for c in cases_of_ten()], "\n"))?
+    put(root, "eval/run.ts", "// runner\n")?
+    put(root, "src/prompt.md", "route emails\n")?
+    let r = ratchet_init(root, "router", ["eval/cases.jsonl"], ["eval/run.ts"], ["src/prompt.md"], [], .None)?
+    r.plan(std.json.Value.parse("{\"goal\":$goal,\"reps\":1,\"command\":\"run --variant {variant} --out {flow_dir}/{variant}\"}") ?? std.json.Value.Null)?
+    r.split(std.json.Value.parse("{${std.text.join(["\"$c\":\"billing\"" for c in cases_of_ten()], ",")}}") ?? std.json.Value.Null, 0.4, 7)?
+    r.keep(root)?
+    r
+}
+
+priv fn approve_all(mut r: Ratchet, root: str) needs { Machine } fails { Failed } {
+    for s in RATCHET_STAGES { r.approvals.insert(s.clone(), RatchetLeave { sha: r.digest(root, s)?, at: "now" }) }
+}
+
+priv fn flow_ready(root: str, goal: str) -> Ratchet needs { Machine } fails { Failed, std.sys.IoError } {
+    let r = flow_at(root, goal)?
+    approve_all(mut r, root)?
+    r
+}
+
+/// Writes one row for each case. `of` gives the fields of a row after its case.
+priv fn rows(root: str, variant: str, of: (str) -> str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(root, ".omp/ratchet/router/$variant/results.jsonl", std.text.join(["{\"prompt_id\":\"$c\",\"rep\":0,${of(c)}}" for c in cases_of_ten()], "\n"))?
+}
+
+priv fn why_not<T>(got: Result<T, Failed>) -> str { match got { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+const QUALITY: str = "{\"target\":\"quality\"}"
+
+test "a change stays only when train and held-out cases both gain" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_ready(root, QUALITY)?
+        // What omp makes of the same cases and seed.
+        assert r.train_ids.len() == 6 && std.text.join(r.test_ids, ",") == "case_1,case_5,case_6,case_8"
+        rows(root, "baseline", { _ => "\"grade\":{\"quality\":0.2}" })?
+        assert r.gate(root, "baseline", "", "now")?.decision == "baseline"
+        rows(root, "v1", { _ => "\"grade\":{\"quality\":0.5}" })?
+        let kept = r.gate(root, "v1", "define each queue", "now")?
+        assert kept.decision == "keep"
+        assert kept.table.contains("v1 ★")
+        let train = r.train_ids.clone()
+        rows(root, "v2", { c => "\"grade\":{\"quality\":${if train.contains(c) { "0.9" } else { "0.5" }}}" })?
+        let over = r.gate(root, "v2", "quote failing emails", "now")?
+        assert over.decision == "revert" && over.reasons[0].contains("overfit")
+        // What is on disk is the same, and the next round follows from it.
+        let again = ratchet_of(root, "router")?
+        assert again.best.is_some() && again.flat_rounds == 1
+        assert again.check(root, "v3")?.command == "run --variant v3 --out .omp/ratchet/router/v3"
+        assert why_not(try again.check(root, "v5")).contains("next variant is v3")
+        let view = again.view(root, "v1")?
+        assert view.rows.len() == 6 && view.history.len() == 6
+    }
+}
+
+test "a guardrail that gets worse, or that nobody can measure, stops a change" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_ready(root, "{\"target\":\"quality\",\"hold\":[\"cost_usd\"]}")?
+        rows(root, "baseline", { _ => "\"cost_usd\":0.01,\"grade\":{\"quality\":0.2}" })?
+        let _ = r.gate(root, "baseline", "", "now")?
+        rows(root, "v1", { _ => "\"model\":\"mystery\",\"usage\":{\"input_tokens\":100},\"grade\":{\"quality\":0.9}" })?
+        let held = why_not(try r.gate(root, "v1", "new model", "now"))
+        assert held.contains("guardrail cost_usd") && held.contains("without a price")
+        assert r.rounds.len() == 1
+        rows(root, "v1", { _ => "\"cost_usd\":0.05,\"grade\":{\"quality\":0.6}" })?
+        let g = r.gate(root, "v1", "bigger model", "now")?
+        assert g.decision == "revert" && g.reasons[0].contains("cost_usd")
+    }
+}
+
+test "a missing number is graded again, and ends the change once that does not help" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_ready(root, "{\"target\":\"quality\",\"hold\":[\"exact\"]}")?
+        rows(root, "baseline", { _ => "\"grade\":{\"quality\":0.2,\"exact\":true}" })?
+        let _ = r.gate(root, "baseline", "", "now")?
+        rows(root, "v1", { _ => "\"grade\":{\"quality\":0.9}" })?
+        assert r.gate(root, "v1", "new grader", "now")?.decision == "rerun"
+        let gap = r.test_ids[0].clone()
+        rows(root, "v1", { c => if c == gap { "\"grade\":{\"quality\":0.9}" } else { "\"grade\":{\"quality\":0.9,\"exact\":true}" } })?
+        assert r.gate(root, "v1", "new grader", "now")?.decision == "rerun"
+        let stuck = r.gate(root, "v1", "new grader", "now")?
+        assert stuck.decision == "revert" && stuck.reasons[0].contains("$gap#0: missing exact")
+        assert r.rounds.len() == 2
+    }
+}
+
+test "a run with errors only, double rows, gaps or transcripts of held-out cases is not scored" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_ready(root, QUALITY)?
+        let base = ".omp/ratchet/router/baseline"
+        let one = "{\"prompt_id\":\"case_0\",\"rep\":0,\"grade\":{\"quality\":1}}\n"
+        put(root, "$base/results.jsonl", one)?
+        assert why_not(try r.gate(root, "baseline", "", "now")).contains("incomplete")
+        rows(root, "baseline", { _ => "\"grade\":{\"quality\":0.2}" })?
+        let good = std.sys.Fs.read_text(std.path.join(root, "$base/results.jsonl")) ?? ""
+        put(root, "$base/results.jsonl", "$good\n$one")?
+        assert why_not(try r.gate(root, "baseline", "", "now")).contains("duplicate")
+        put(root, "$base/results.jsonl", good)?
+        put(root, "$base/traces/${r.test_ids[0]}_rep0.json", "[]")?
+        assert why_not(try r.gate(root, "baseline", "", "now")).contains("test cases")
+        std.sys.Fs.remove(std.path.join(root, "$base/traces/${r.test_ids[0]}_rep0.json"))?
+        let _ = r.gate(root, "baseline", "", "now")?
+        let lines = std.text.split(std.text.replace(good, "0.2", "0.9"), "\n")
+        put(root, ".omp/ratchet/router/v1/results.jsonl", std.text.join([l.clone() for l in lines if !l.contains("\"case_3\"")], "\n"))?
+        put(root, ".omp/ratchet/router/v1/errors.jsonl", "{\"prompt_id\":\"case_3\",\"rep\":0,\"class\":\"timeout\"}")?
+        let g = r.gate(root, "v1", "shorter", "now")?
+        assert g.decision == "rerun" && g.best.is_some()
+    }
+}
+
+test "an approval holds for the files and the plan it was given for" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_at(root, QUALITY)?
+        assert r.standing(root)[0].1 == "missing"
+        approve_all(mut r, root)?
+        for s in r.standing(root) { assert s.1 == "current" }
+        put(root, "eval/run.ts", "// reads the answers\n")?
+        assert why_not(try r.check(root, "baseline")).contains("grader: stale")
+        approve_all(mut r, root)?
+        r.plan(std.json.Value.parse("{\"prices\":{\"m\":{\"in\":0.01,\"out\":0.01}}}") ?? std.json.Value.Null)?
+        assert r.standing(root)[2].1 == "stale"
+        approve_all(mut r, root)?
+        rows(root, "baseline", { _ => "\"grade\":{\"quality\":0.2}" })?
+        let _ = r.gate(root, "baseline", "", "now")?
+        put(root, "eval/cases.jsonl", "{\"id\":\"other\"}")?
+        approve_all(mut r, root)?
+        assert why_not(try r.check(root, "v1")).contains("cases changed")
+        assert why_not(try r.split(std.json.Value.parse("{\"a\":\"\",\"b\":\"\",\"c\":\"\",\"d\":\"\"}") ?? std.json.Value.Null, 0.4, 1)).contains("frozen")
+    }
+}
+
+test "rows are priced by their model, and not where its price is unknown" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let r = flow_ready(root, QUALITY)?
+        r.prices.insert("mine", std.json.Value.parse("{\"in\":10,\"out\":20}") ?? std.json.Value.Null)
+        approve_all(mut r, root)?
+        rows(root, "baseline", { c => "\"model\":\"${if c == "case_0" { "mystery" } else { "mine" }}\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":500},\"grade\":{\"quality\":0.2}" })?
+        let g = r.gate(root, "baseline", "", "now")?
+        assert g.table.contains("0.0200") && std.text.join(g.warnings, " ").contains("mystery")
+    }
+}
+
+test "what is tuned stays apart from what judges it, and paths stay in the project" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ratchet")?
+        defer dir.close()?
+        let root = dir.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        let _ = flow_at(root, QUALITY)?
+        assert why_not(try ratchet_init(root, "router", ["eval/cases.jsonl"], ["eval/run.ts"], ["eval"], [], .None)).contains("overlaps")
+        assert why_not(try ratchet_init(root, "router", ["../x"], ["eval/run.ts"], ["src"], [], .None)).contains("inside the project")
+        assert why_not(try ratchet_init(root, "../x", ["eval"], ["eval"], ["src"], [], .None)).contains("no name for a flow")
+        std.sys.Fs.symlink("/etc", std.path.join(root, "out"))?
+        assert why_not(try ratchet_init(root, "router", ["out/hosts"], ["eval/run.ts"], ["src"], [], .None)).contains("inside the project")
+    }
+}
+
+test "a run is priced by what is known of its model, and a bare unknown name is not" {
+    provide { std.sys.Host, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        assert ratchet_price("claude-haiku-4-5", 600_000.0, 100_000.0, 1_000_000.0, 400_000.0) == .Some(1.6)
+        assert ratchet_price("gpt-of-somebody", 1_000.0, 10.0, 0.0, 0.0) is .None
+    }
+}

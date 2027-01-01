@@ -34,6 +34,9 @@ pub struct Mind {
     pub account: u64 = 0
     /// More fields for the request, as JSON without the outer brackets.
     pub extra: str = ""
+    /// What `/dose` set, as JSON, and the model it is for.
+    pub doses: str = ""
+    pub dosed: str = ""
     /// What it must not write, and what it is then told.
     pub watch: Vec<Watch> = []
     /// The model takes pictures.
@@ -497,13 +500,13 @@ pub fn Mind.post(m: Mind, messages: [str], tools: str, seconds: u64) -> Answer n
             if !(r.most_ms > 0 && ms > r.most_ms) && ms < seconds * 1_000 {
                 tries += 1
                 ext_tell(m.desk, "auto_retry_start", "{\"attempt\":$tries,\"maxAttempts\":${r.most},\"delayMs\":$ms,\"errorMessage\":${std.json.encode(clip(e.why, 300))}}")?
-                std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+                if !retry_pause(m.desk, ms) { fail Failed { why: "stopped" } }
                 continue
             }
         }
         if tries > 0 { ext_tell(m.desk, "auto_retry_end", "{\"success\":${got is .Ok(_)},\"attempt\":$tries}")? }
         let a = whole_answer(c.place.tongue, c.model, got?)?
-        inband_take(m.how.inband, c, tools, mut a)
+        let _ = inband_take(m.how.inband, c, tools, m.text_calls(c), mut a)
         ext_told_whole(m.desk, a.said)?
         if ext_hears(m.desk, "message_end") { ext_tell(m.desk, "message_end", "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}}")? }
         note_usage(c, a.usage, std.sys.Clock.wall().ns - from, 0)

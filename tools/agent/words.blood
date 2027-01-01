@@ -263,6 +263,29 @@ priv fn predict_transcript(name: str, root: str, w: Worker, rules: str, patience
     match got { .Ok(x) => std.text.trim(x.said), .Err(e) => fail e }
 }
 
+/// What a model makes of `rules` after this talk: all of it as it is (`whole`),
+/// or only these exchanges, cut.
+priv fn guess_next(name: str, root: str, w: Worker, rules: str, ms: u64, all: [Exchange], whole: bool) -> str needs { Machine } fails { Failed } {
+    if whole {
+        let last = all[all.len() - 1]
+        return predict_transcript(name, root, w, rules, ms, hidden("[person]\n${last.asked}\n[agent]\n${last.said}"))?
+    }
+    let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all], "\n\n")
+    w.asked(root, rules, "The talk:\n\n${hidden(text)}")?
+}
+
+/// The questions in such an answer, one a line, at most `most`.
+priv fn guessed_asks(said: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(said) {
+        let x = one_line(plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))), 200)
+        if x.is_empty() || x == "NONE" || out.contains(x) { continue }
+        out.push(x)
+        if out.len() == most { break }
+    }
+    out
+}
+
 /// What the person may ask next, for the empty line.
 pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Failed } {
     let all = exchanges(name)
@@ -274,24 +297,12 @@ pub fn next_asks(name: str, root: str, w: Worker) needs { Machine } fails { Fail
     if predictions && ms <= 0 { return }
     let rules = next_ask_rules(if most == 1 { "the single likeliest one" } else { "up to $most, the likeliest first" })
     let began = std.sys.Clock.wall().ns
-    let said: str = ""
-    if predictions && w.engine is .Local {
-        let last = all[all.len() - 1]
-        said = predict_transcript(name, root, w, rules, ms.to_u64(), hidden("[person]\n${last.asked}\n[agent]\n${last.said}"))?
-    } else {
-        let from = if !predictions && all.len() > 3 { all.len() - 3 } else { 0 }
-        let text = std.text.join(["[person]\n${clip(x.asked, 2_000)}\n\n[agent]\n${clip(x.said, 4_000)}" for x in all[from..all.len()]], "\n\n")
-        said = w.asked(root, rules, "The talk:\n\n${hidden(text)}")?
-    }
+    // Without predictions of their own the last three exchanges are enough.
+    let from = if !predictions && all.len() > 3 { all.len() - 3 } else { 0 }
+    let said = guess_next(name, root, w, rules, ms.to_u64(), all[from..all.len()], predictions && w.engine is .Local)?
     let patience = ms * 1_000_000
     if predictions && std.sys.Clock.wall().ns - began > patience { return }
-    let out: Vec<str> = []
-    for l in std.text.lines(said) {
-        let x = one_line(plain(std.text.trim(std.text.trim_matches(std.text.trim(l), "-"))), 200)
-        if x.is_empty() || x == "NONE" || out.contains(x) { continue }
-        out.push(x)
-        if out.len() == most { break }
-    }
+    let out = guessed_asks(said, most)
     // Too late if they asked something else meanwhile.
     if !out.is_empty() && exchanges(name).len() == all.len() { let _ = try std.sys.Fs.write_atomic(std.path.join(desk_of(name), "next"), std.json.encode(out)) }
 }
@@ -433,4 +444,43 @@ pub fn Line.correct(mut l: Line) {
         l.at = l.text.len()
         return
     }
+}
+
+/// RPC offsets count UTF-16 code units. Only slice UTF-8 at a line boundary.
+priv fn word_head(text: str, cursor: i64) -> Option<str> {
+    if cursor < 0 { return .None }
+    let units: i64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if units == cursor && b == 10 { return .Some(text[0..i].clone()) }
+        if b < 128 || b >= 192 { units += if b >= 240 { 2 } else { 1 } }
+    }
+    if units < cursor { .None } else if units == cursor { .Some(text.clone()) } else { .Some("") }
+}
+
+pub fn Rpc.word_request(mut r: Rpc, id: str, kind: str, v: std.json.Value) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = dig(v, ["text"]).as_str()
+    let head = word_head(text ?? "", dig(v, ["cursor"]).as_i64() ?? -1)
+    if text is .None || head is .None { r.wrong(id, kind, "cursor must be an integer UTF-16 offset within text")?; return }
+    let before = head ?? ""
+    let enabled = !begun_word(before).is_empty() && knob_word(r.root, "chat", "words", "auto") != "off"
+    if enabled && !r.word_ready {
+        r.word_history = Habits.of(asked_before(r.root))
+        r.word_ready = true
+    }
+    if kind == "predict_word_feedback" {
+        let suggestion = dig(v, ["suggestion"]).as_str()
+        let accepted = dig(v, ["accepted"]).as_bool()
+        if suggestion is .None || accepted is .None { r.wrong(id, kind, "suggestion must be a string and accepted a boolean")?; return }
+        if enabled {
+            let full = "$before${suggestion ?? ""}"
+            if accepted ?? false { r.word_history.learn(full); r.word_rejected = "" }
+            else { r.word_rejected = full }
+        }
+        r.done(id, kind, "")?
+        return
+    }
+    let suffix = if enabled { r.word_history.next(before) } else { "" }
+    let result = if suffix.is_empty() || "$before$suffix" == r.word_rejected { "null" } else { quote(suffix) }
+    r.done(id, kind, "{\"suffix\":$result}")?
 }

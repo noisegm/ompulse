@@ -1,7 +1,7 @@
 namespace agent
 
 @derive(cli.Command)
-@cli.Command(name: "agent", version: "0.1.0")
+@cli.Command(name: "ompulse", version: "0.1.0")
 priv struct Cli { priv command: Command }
 
 @derive(cli.Command)
@@ -197,7 +197,7 @@ priv enum Command {
         network: str = "none",
     },
     /// Talk with a model that works in a folder, with the same confined tools.
-    /// What is not given here comes from `agent config`.
+    /// What is not given here comes from `ompulse config`.
     Chat(ChatOptions),
     /// The MCP servers for every chat: list, add, remove, on, off, test, login.
     Mcp {
@@ -331,7 +331,7 @@ priv enum Command {
         @cli.Command(positional: true, help: "Its name; the newest chat of this folder if none is given")
         name: str = "",
     },
-    /// Use one tool as the model would, such as: agent try code_grep '{"pattern": "main"}'.
+    /// Use one tool as the model would, such as ompulse try code_grep '{"pattern": "main"}'.
     Try {
         @cli.Command(positional: true)
         tool: str,
@@ -1057,7 +1057,7 @@ priv fn run(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std.sys.S
         .Update { from, check, stable, canary, plugins } => start_update_as(from, check, stable, canary, plugins, me)?,
         .Shortcut { name, profile } => start_shortcut(name, profile, me)?,
         .Completions { shell } => {
-            let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "it is agent completions bash, zsh or fish" } }
+            let kind: cli.Shell = match shell { "bash" => .Bash, "zsh" => .Zsh, "fish" => .Fish, _ => fail Failed { why: "use ompulse completions bash, zsh or fish" } }
             std.sys.Stdio.write_out(cli.complete(known_commands(), kind))?
             0
         },
@@ -1185,7 +1185,7 @@ priv fn read_args(args: Vec<str>) -> (Cli, Vec<str>) needs { std.sys.Fs, std.sys
 
 /// What the parser knows: the list of commands, and the flags read before it,
 /// for the help and the completions.
-priv fn known_commands() -> cli.Spec { start_flags_in(cli.describe<Cli>("agent")) }
+priv fn known_commands() -> cli.Spec { start_flags_in(cli.describe<Cli>("ompulse")) }
 
 priv fn parsed_command(words: Vec<str>) -> Cli fails { cli.Usage } { cli.parse_spec<Cli>(known_commands(), words)? }
 
@@ -1203,7 +1203,7 @@ priv fn stoppable(c: Cli, me: str, natives: Vec<str>) -> u8 needs { Machine, std
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    let me = provide { std.os.Libc } { std.os.self_path() ?? "agent" }
+    let me = provide { std.os.Libc } { std.os.self_path() ?? "ompulse" }
     provide { Posix, Halt.Never, Person.Nobody, Addons.Nobody, std.os.Libc } { try { let start = provide { std.os.Libc } { omp_start(std.os.args())? }; if !start.env.is_empty() { start_again(me, start)? } else { match rpc_asked(start.words) { .Some(x) => rpc_serve(me, x.1, x.0)?, .None => if git_asked(start.words)? is .Some(a) { git_ui(a)? } else if ssh_asked(start.words)? is .Some(a) { ssh_run(a)? } else if toks_asked(start.words)? is .Some(a) { toks_run(a)? } else if setup_asked(start.words)? is .Some(a) { setup(a.0, a.1, a.2)? } else if gallery_asked(start.words)? is .Some(a) { gallery_run(a, me)? } else if play_asked(start.words)? is .Some(a) { play_run(a)? } else if spot_asked(start.words)? is .Some(a) { spot_run(a)? } else { let (words, natives) = provide { std.os.Libc } { read_args(start.words)? }; stoppable(words, me, natives)? } } } } catch {
         Failed { why } => { std.sys.Stdio.eprintln("agent: $why"); 2 },
         std.sys.IoError { kind, .. } if kind is .BrokenPipe => 0,

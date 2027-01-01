@@ -172,7 +172,7 @@ def restrict():
 
 
 def launch(app, args):
-    if not re.fullmatch(r"omp-[0-9.]+|blood-agent|code-agent|test-probe|test-tools", app):
+    if not re.fullmatch(r"omp-[0-9.]+|blood-agent|ompulse|test-probe|test-tools", app):
         raise SystemExit("Unknown application")
     restrict()
     run = BASE / "engine"

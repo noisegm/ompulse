@@ -174,6 +174,7 @@ priv fn knowledge_hint(root: str, model: str, url: str) -> str needs { Machine }
 }
 
 priv fn local_page(mut t: Talk, word: str, rest: str) -> str needs { Machine } fails { Failed } {
+    if word == "/tan" { return t.shop.tangent(rest)? }
     if word == "/knowledge" && (rest == "pin" || rest.starts_with("pin ") || rest == "unpin") { return t.pin_knowledge(rest)? }
     if word != "/knowledge" || !rest.starts_with("feedback") { return local_report(t.kept.root, word, rest)? }
     let path = std.path.join(t.mind.desk, "knowledge.jsonl")

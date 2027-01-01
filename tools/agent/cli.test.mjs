@@ -24,6 +24,11 @@ import test from "node:test";
 const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 const CHECKOUT = process.env.CHECKOUT_BIN ?? resolve(import.meta.dirname, "../checkout/checkout");
 
+test("ompulse help uses the installed command name", () => {
+  const help = execFileSync(BIN, ["--help"], { encoding: "utf8" });
+  assert.match(help, /^Usage: ompulse\b/m);
+});
+
 /** A folder with a project in it, and places of our own for everything else. */
 function lab(t) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-test-")));
@@ -476,7 +481,7 @@ test("when E2B itself fails, the model is not blamed, and the run can go on", as
   assert.equal(r.asked.length, 0);
   assert.match(
     r.err,
-    /could not run at E2B: e2b: set E2B_API_KEY\nresume: {2}code-agent resume agent-/,
+    /could not run at E2B: e2b: set E2B_API_KEY\nresume: {2}ompulse resume agent-/,
   );
   const on = await play(
     t,
@@ -518,7 +523,7 @@ test("a run that was cut off goes on where it stopped", async (t) => {
   ]);
   assert.equal(cut.code, 1);
   assert.match(cut.err, /agent stopped: [^]*usage limit/);
-  assert.match(cut.err, /resume: {2}code-agent resume agent-/);
+  assert.match(cut.err, /resume: {2}ompulse resume agent-/);
   const on = await play(
     t,
     l,
@@ -567,7 +572,7 @@ test("another engine can take over a run", async (t) => {
   );
   assert.equal(cut.status, 1);
   assert.match(cut.stderr, /agent stopped: usage limit reached/);
-  const name = /code-agent resume (\S+)/.exec(cut.stderr)[1];
+  const name = /ompulse resume (\S+)/.exec(cut.stderr)[1];
   const on = await play(
     t,
     l,
@@ -1455,7 +1460,7 @@ test("an issue run that was cut off goes on where it was", async (t) => {
   const done = await on(mended.slice(2), name);
   assert.equal(done.code, 0, done.err);
   assert.ok(!done.asked.some((q) => /First find out whether/.test(q.body.messages.at(-1).content)));
-  assert.match(done.err, new RegExp(`code-agent post ${name}`));
+  assert.match(done.err, new RegExp(`ompulse post ${name}`));
   assert.match((await on([], name)).err, /is finished/);
   assert.equal(f.post(name, "yes").status, 0);
   assert.equal(f.calls().at(-1).a[7], "b7");

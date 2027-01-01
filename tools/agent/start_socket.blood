@@ -72,7 +72,7 @@ pub fn start_over_socket(c: Choice) -> bool needs { Machine } {
     if !(c.place.tongue is .Replies) || !(c.place.cloud is .Nobody) { return false }
     let found = try settings(".", "")
     let .Ok(set) = found else { return false }
-    set.yes("providers", "openaiResponsesWebsockets")
+    set.yes("providers", "openaiResponsesWebsockets") || set.word("", "providers", "openaiWebsockets", "") == "on"
 }
 
 priv fn start_typed(text: str) -> str { "{\"role\":\"user\",\"content\":${std.json.encode(text)}}" }

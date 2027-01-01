@@ -482,7 +482,7 @@ test("goals, handoff, the lease, sign-out and the rest", async (t) => {
   await c.data("abort_retry");
   await c.data("abort_bash");
   await c.data("abort_branch_summary");
-  await c.data("predict_word_feedback", { accepted: false });
+  await c.data("predict_word_feedback", { text: "hel", cursor: 3, suggestion: "lo", accepted: false });
   assert.deepEqual(await c.data("btw_cancel"), { cancelled: false });
   await c.prompt("hello");
   const { sessionId } = await c.data("get_state");

@@ -7,7 +7,10 @@ namespace agent
 pub struct Inbanded {
     /// `auto`, `native`, or a dialect.
     pub format: str = "auto"
-    pub recover: bool = true
+    /// Whether written calls run at all, if the person said so, and for which
+    /// models they did (`text_tools.blood`).
+    pub recover: Option<bool> = .None
+    pub models: std.json.Value = .Null
     pub edits: bool = true
     /// Stop the model when it writes a tool's result itself.
     pub fabricated: bool = true
@@ -16,7 +19,7 @@ pub struct Inbanded {
 pub fn inbanded(s: Settings) -> Inbanded needs { std.sys.Env } {
     let set = std.sys.Env.var("PI_DIALECT") ?? ""
     let format = s.word("", "tools", "format", "auto")
-    Inbanded { format: if (format == "auto" || format == "native") && !set.is_empty() { set } else { format }, recover: inband_flag(s, "tools", "textToolCalls"), edits: inband_flag(s, "edit", "recoverInlineEdits"), fabricated: inband_flag(s, "tools", "abortOnFabricatedResult") }
+    Inbanded { format: if (format == "auto" || format == "native") && !set.is_empty() { set } else { format }, recover: match s.value("tools", "textToolCalls") { .Some(v) => v.as_bool(), .None => .None }, models: s.value("tools", "textToolCallModels") ?? std.json.Value.Null, edits: inband_flag(s, "edit", "recoverInlineEdits"), fabricated: inband_flag(s, "tools", "abortOnFabricatedResult") }
 }
 
 priv fn inband_flag(s: Settings, group: str, key: str) -> bool { match s.value(group, key) { .Some(v) => v.as_bool() ?? true, .None => true } }
@@ -521,23 +524,20 @@ pub fn inband_edits(text: str, patch: bool) -> InbandFound {
     InbandFound { prose: std.text.trim(seen[0..std.num.min(first, seen.len())]), calls }
 }
 
-/// Turns what a finished answer wrote into its calls.
-pub fn inband_take(how: Inbanded, c: Choice, tools: str, mut a: Answer) {
+/// Turns what a finished answer wrote into its calls, and gives back those that
+/// need leave first, by name and arguments.
+pub fn inband_take(how: Inbanded, c: Choice, tools: str, lets: bool, mut a: Answer) -> Vec<(str, str)> {
     let dialect = inband_dialect(how.format, c.model, c.bare)
-    if !a.calls.is_empty() || a.said.is_empty() { return }
+    if !a.calls.is_empty() || a.said.is_empty() { return [] }
     let said: str = a.said.clone()
     if inband_made_up(dialect, said) is .Some(k) { said = said[0..k].clone() }
     let family = inband_family(c.model)
-    // Only these write their calls as text when the server should have read them.
-    let slips = how.recover && one_of(["deepseek", "kimi", "qwen3"], family)
     let found: InbandFound = InbandFound { prose: said.clone(), calls: [] }
-    if !dialect.is_empty() { found = inband_parse(dialect, said, tools) } else if slips && said.contains(inband_marks(family).0) { found = inband_parse(family, said, tools) }
-    if found.calls.is_empty() && how.edits && how.recover && (slips || !dialect.is_empty()) && tools.contains("\"edit\"") {
-        found = inband_edits(said, tools.contains("\"apply_patch\""))
-    }
-    if found.calls.is_empty() {
+    if !dialect.is_empty() { found = inband_parse(dialect, said, tools) } else if said.contains(inband_marks(family).0) { found = inband_parse(family, said, tools) }
+    if found.calls.is_empty() && how.edits && tools.contains("\"edit\"") { found = inband_edits(said, tools.contains("\"apply_patch\"")) }
+    if found.calls.is_empty() || !lets {
         if !dialect.is_empty() { a.said = said }
-        return
+        return [(x.0.clone(), x.1.clone()) for x in found.calls]
     }
     a.said = found.prose.clone()
     a.native = ""
@@ -547,4 +547,5 @@ pub fn inband_take(how: Inbanded, c: Choice, tools: str, mut a: Answer) {
         a.calls.push(ToolCall { id: "text-$stamp-${a.said.len()}-$n", function: Called { name: x.0.clone(), arguments: x.1.clone() } })
         n += 1
     }
+    []
 }

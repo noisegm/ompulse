@@ -1,0 +1,157 @@
+namespace agent
+
+// Two things a person starts beside the talk. `/tan WORK` has a helper of its
+// own do other work meanwhile, and shows what came of it. `/omfg COMPLAINT`
+// writes a rule (`watch`) that stops what the model keeps doing.
+
+/// What the person asked a helper for with `/tan`, or "" for one of the model's.
+pub fn tangent_in(folder: str) -> str needs { std.sys.Fs } {
+    text_at(std.json.Value.parse(std.sys.Fs.read_text(std.path.join(folder, "hand.json")) ?? "") ?? std.json.Value.Null, "asked")
+}
+
+pub fn is_tangent(line: str) -> bool { line == "/tan" || line.starts_with("/tan ") }
+
+pub fn tangent_work(line: str) -> str { let t = std.text.trim(line); std.text.trim(t[4..t.len()]).clone() }
+
+/// Starts a helper on work beside the talk. It knows what was said so far.
+pub fn Shop.tangent(s: Shop, given: str) -> str needs { Machine } fails { Failed } {
+    let work = std.text.trim(given)
+    if work.is_empty() { fail Failed { why: "it is /tan WORK" } }
+    let n: u64 = 1
+    while s.crew_names().contains(session_named("tan-$n")) { n += 1 }
+    let name = session_named("tan-$n")
+    let desk = std.path.file_name(s.desk()) ?? ""
+    let what = "${said_so_far(desk, true)}You are $name, a helper the person started beside that chat. What was said there is for your information only: another agent goes on with it, so do not take up its plans, steps or unfinished changes. Your whole task is this:\n\n$work"
+    // The person may start one where the model may have none.
+    let shop = Shop { helpers: Helpers { most: std.num.max(s.helpers.most, s.crew_busy() + 1), ..s.helpers.clone() }, ..s.clone() }
+    let _ = shop.crew_start([Task { what, asked: work.clone(), name: "tan-$n", write: .Some(!s.looking), hold: true }], true, 0)?
+    "$name works on it; /crew $name shows how far it is, /crew stop $name ends it"
+}
+
+/// Those that ended and whose end the person was not told.
+pub fn Shop.tangents_over(s: Shop) -> Vec<str> needs { Machine } { tangents_ended(s.crew_folder()) }
+
+pub fn tangent_waits(desk: str) -> bool needs { Machine } { !tangents_ended(std.path.join(desk, "crew")).is_empty() }
+
+priv fn tangents_ended(crew: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(crew) ?? [] {
+        let folder = std.path.join(crew, e.name)
+        if !(e.kind is .Dir) || (std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { continue }
+        if !tangent_in(folder).is_empty() && !at_work(folder) { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// What came of one, for the person, who is told once.
+pub fn Shop.tangent_told(s: Shop, name: str) -> str needs { Machine } {
+    let folder = std.path.join(s.crew_folder(), name)
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, "told"), "")
+    let st = standing(folder)
+    let out: str = "$name ${if st.state == "done" { "is done" } else { "ended early" }}: ${one_line(tangent_in(folder), 200)}\n"
+    if !st.answer.is_empty() { out.push("\n${std.text.trim(st.answer)}\n") }
+    if !st.trouble.is_empty() { out.push("\n${clip(st.trouble, 400)}\n") }
+    let changes = try s.hand_changes(name)
+    if changes is .Ok(c) && !c.is_empty() { out.push("\nIt changed, in a copy of its own:\n$c\n/crew diff $name shows it, /crew apply $name takes it over\n") }
+    out
+}
+
+/// Says something of a tangent in the middle of a turn.
+pub fn View.tangent_said(mut v: View, text: str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if v.dock_seq > 0 {
+        v.events.push(OmpEventBlock { kind: "tan", text: plain(text), state: "done" })
+        v.publish_events()?
+    } else { v.say("$DIM${plain(text)}$OFF\n")? }
+}
+
+priv const OMFG: str = r#"The person is annoyed by something you, the model, do again and again in this talk. Write one rule that would have stopped it. A rule is watched for in everything you write: your answers, and the JSON arguments of your tool calls. When it matches, your answer is stopped and you are told what to do instead.
+
+Answer with one JSON object and nothing else:
+{"name": "short-name-with-dashes", "when": "a regular expression", "say": "what to do instead, in one or two sentences"}
+
+- `when` must match what was really written earlier in this talk, and be too narrow to match work that is fine.
+- Only where no pattern can tell, as with a claim or a tone, leave `when` out and give "question": a yes-or-no question about one answer, where yes means the rule is broken. A small model answers it.
+- In JSON a backslash is written twice.
+
+The complaint: "#
+
+/// The rule in an answer, if it can be used.
+priv fn rule_drafted(said: str) -> Watch fails { Failed } {
+    let from = std.text.find(said, "{") ?? fail Failed { why: "there is no JSON object in it" }
+    let to = std.text.rfind(said, "}") ?? from
+    if to <= from { fail Failed { why: "the JSON object does not end" } }
+    let read = try std.json.decode<Watch>(said[from..to + 1])
+    let .Ok(w) = read else { fail Failed { why: "it needs `name`, `say`, and `when` or `question`, all of them text" } }
+    if !plain_name(w.name) { fail Failed { why: "`name` has only letters, digits, - and _" } }
+    if std.text.trim(w.say).is_empty() { fail Failed { why: "`say` is empty" } }
+    if w.when.is_empty() == w.question.is_empty() { fail Failed { why: "give either `when` or `question`" } }
+    if !w.when.is_empty() {
+        if (try regex.parse_runtime(w.when)) is .Err(_) { fail Failed { why: "`when` is no regular expression that can be used here" } }
+        if start_hits(w, "") { fail Failed { why: "`when` matches everything" } }
+    }
+    Watch { name: w.name.clone(), when: w.when.clone(), question: w.question.clone(), say: std.text.trim(w.say).clone() }
+}
+
+/// What the model wrote in this chat, as rules see it.
+priv fn Talk.written(t: Talk) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = [x.said.clone() for x in exchanges(t.name)]
+    for line in std.text.lines(std.sys.Fs.read_text(t.shop.log) ?? "") { out.push(dig(std.json.Value.parse(line) ?? continue, ["input"]).encode()) }
+    out
+}
+
+/// `/omfg COMPLAINT`.
+pub fn Talk.omfg(mut t: Talk, complaint: str, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { Failed } {
+    if complaint.is_empty() { fail Failed { why: "it is /omfg COMPLAINT" } }
+    let written = t.written()
+    let ask: str = "$OMFG$complaint"
+    let found: Option<Watch> = .None
+    let seen = false
+    Halt.rearm()
+    v.begin()
+    for round in 0..3 {
+        if Halt.asked() { fail Failed { why: "stopped" } }
+        let said = t.beside(ask, mut v)?
+        let trouble: str = match (try rule_drafted(said)) {
+            .Ok(w) => {
+                found = .Some(w.clone())
+                seen = !w.when.is_empty() && std.Vec.any(written) { x => start_hits(w, x) }
+                if seen || w.when.is_empty() || written.is_empty() { break }
+                "`when` matches nothing you wrote in this talk"
+            },
+            .Err(e) => e.why.clone(),
+        }
+        ask = "$OMFG$complaint\n\nThis answer of yours will not do: $trouble\n\n$said\n\nGive a better one."
+    }
+    v.rest()?
+    let .Some(w) = found else { fail Failed { why: "no rule that can be used came of it; say more exactly what it does wrong" } }
+    v.say("Rule ${plain(w.name)}\n  ${if w.when.is_empty() { "asks" } else { "matches" }}: ${plain(if w.when.is_empty() { w.question } else { w.when })}\n  says: ${plain(w.say)}\n${if seen || w.when.is_empty() { "" } else { "$DIM  nothing written in this chat matches it$OFF\n" }}")?
+    let own = std.path.join(settings_folder(), "config.json")
+    if !v.screen { v.say("not kept, since nobody is here to say yes; add it to `watch` in $own:\n${std.json.encode(w)}\n")?; return }
+    let theirs = std.path.join(t.kept.root, ".agent/config.json")
+    let places: Vec<(str, str)> = [("Keep it for all projects", own)]
+    if !project_ignored() { places.push(("Keep it for this project (.agent/config.json)", theirs)) }
+    let names: Vec<str> = [p.0.clone() for p in places]
+    names.push("Do not keep it")
+    let got = choose_one("Keep this rule? ·", names, "", 0)
+    let .Some(p) = got else { v.say("${DIM}not kept$OFF\n")?; return }
+    if p.at >= places.len() { v.say("${DIM}not kept$OFF\n")?; return }
+    keep_rule(places[p.at].1, w)?
+    t.mind.watch = watches(t.kept.root)
+    v.say("${GREEN}✓$OFF kept in ${plain(places[p.at].1)}; it holds from now on\n")?
+}
+
+/// Adds a rule to the `watch` of a file of settings, in the place of one of its name.
+priv fn keep_rule(path: str, w: Watch) needs { std.sys.Fs } fails { Failed } {
+    let now = settings_file(path)?
+    let had = dig(now, ["watch"])
+    if !(had is .Null) && !(had is .List { .. }) { fail Failed { why: "`watch` in $path is not a list" } }
+    let all: Vec<str> = []
+    for x in parts_of(had) { if text_at(x, "name") != w.name { all.push(x.encode()) } }
+    all.push(std.json.encode(w))
+    let text = changed(now, "watch", .Some("[${std.text.join(all, ",")}]"))
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, "${laid_out(std.json.Value.parse(text) ?? std.json.Value.Null, "")}\n")?
+    } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+}

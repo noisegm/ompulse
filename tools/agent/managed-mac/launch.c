@@ -98,7 +98,7 @@ static void put(const char *key, const char *value) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2 || (strcmp(argv[1], "blood-agent") && strcmp(argv[1], "code-agent")))
+    if (argc < 2 || (strcmp(argv[1], "blood-agent") && strcmp(argv[1], "ompulse")))
         errx(1, "Expected a managed Blood agent");
     char exe[PATH_MAX], base[PATH_MAX], guard[PATH_MAX], helper[PATH_MAX], session[PATH_MAX];
     char target[PATH_MAX], source[PATH_MAX], tag[PATH_MAX+4];

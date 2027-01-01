@@ -163,9 +163,15 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     else if !s.there(a.path)? {
         p = picked(a.path)
         let colon = place(a.path, ":", 0) ?? a.path.len()
-        let parted = colon < a.path.len() && has_parts(a.path[0..colon].clone()) && s.there(a.path[0..colon].clone())?
+        let file = a.path[0..colon].clone()
+        let parted = colon < a.path.len() && has_parts(file) && s.there(file)?
         let far = (place(a.path, "://", 0) ?? a.path.len()) < (place(a.path, ";", 0) ?? a.path.len())
         if !parted && !far && a.path.contains(";") { return s.read_each(a)? }
+        // Media positions include zero and fractional seconds, unlike line numbers.
+        if colon < a.path.len() && media_kind(file) != "" && s.there(file)? {
+            if s.special(file)? is .Some(kind) { fail Failed { why: "Cannot read '$file': it is $kind, not a regular file or directory." } }
+            return s.read_any(a.path)?
+        }
         if !parted && !p.path.contains("://") && !s.there(p.path)? {
             let last = std.text.rfind(a.path, ":") ?? a.path.len()
             if last < a.path.len() && s.there(a.path[0..last].clone())? {
@@ -211,7 +217,7 @@ pub fn Shop.read_call(s: Shop, input: str) -> str needs { Machine } fails { Fail
     // A file, which an edit may be aimed at.
     let filed = !p.path.contains(":") || p.path.starts_with("local://")
     let hashed = !p.raw && mode == "hashline" && filed
-    let numbers = !p.raw && (hashed || by_lines(s.root) || knob_on(s.root, "read", "lineNumbers", true))
+    let numbers = !p.raw && (hashed || by_lines(s.root) || run_allows(s.root, "read", "lineNumbers"))
     let marks = by_lines(s.root)
     if !p.raw && a.from == 0 && a.lines == 0 && p.ranges.is_empty() && p.tail == 0 && !p.path.contains(":") {
         if s.tool_summary(p.path, whole, lines, numbers, hashed)? is .Some(said) { return "$resolved$said" }

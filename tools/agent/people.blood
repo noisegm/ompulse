@@ -45,6 +45,8 @@ pub service Person {
     fn unread(keys: Vec<u8>) -> u64;
     /// Whether something was sent, which `sent` would take.
     fn waiting() -> bool;
+    /// The typed keys, which stay where they are.
+    fn typed_ahead() -> Vec<u8>;
 }
 
 pub layer Person.Nobody: Person {
@@ -56,6 +58,7 @@ pub layer Person.Nobody: Person {
     fn unseen(from: u64) -> Vec<u8> { [] }
     fn unread(keys: Vec<u8>) -> u64 { 0 }
     fn waiting() -> bool { false }
+    fn typed_ahead() -> Vec<u8> { [] }
 }
 
 /// For the program that serves the tools: it writes the question into the
@@ -81,6 +84,7 @@ pub layer Person.Letter(desk: str): Person needs { std.sys.Fs, std.sys.Clock, Po
     fn unseen(from: u64) -> Vec<u8> { [] }
     fn unread(keys: Vec<u8>) -> u64 { 0 }
     fn waiting() -> bool { false }
+    fn typed_ahead() -> Vec<u8> { [] }
 }
 
 /// The questions in a chat's folder that nobody has answered yet.
@@ -137,6 +141,11 @@ pub layer Person.Here(folder: view std.sync.Shared<std.sync.Mutex<str>>, typed: 
         std.sync.Shared.with_mutex(typed) { mut t => { keys = t.clone() } }
         first_sent(mut keys) is .Some(_)
     }
+    fn typed_ahead() -> Vec<u8> {
+        let keys: Vec<u8> = []
+        std.sync.Shared.with_mutex(typed) { mut t => { keys = t.clone() } }
+        keys
+    }
 }
 
 /// Takes the first whole line out of the keys, if it is only text: with other
@@ -155,8 +164,8 @@ priv fn first_sent(mut keys: Vec<u8>) -> Option<str> {
     let rest: Vec<u8> = []
     for b in keys[n + 1..keys.len()] { rest.push(b) }
     keys = rest
-    // Commands are for us, not for the model.
-    if std.text.trim(line).starts_with("/") || std.text.trim(line).starts_with("!") {
+    // Commands are for us, not for the model; `/tan` alone need not wait.
+    if std.text.trim(line).starts_with("/") && !is_tangent(std.text.trim(line)) || std.text.trim(line).starts_with("!") {
         let back: Vec<u8> = part.clone()
         back.push(13)
         for b in keys { back.push(b) }

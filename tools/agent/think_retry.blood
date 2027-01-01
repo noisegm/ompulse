@@ -110,3 +110,17 @@ pub fn pause_ms(ms: u64) -> bool needs { std.sys.Clock, Halt } {
     }
     !Halt.asked()
 }
+
+/// The RPC parent can end just this backoff without stopping a later request.
+pub fn retry_pause(desk: str, ms: u64) -> bool needs { Machine } {
+    if desk.is_empty() { return pause_ms(ms) }
+    let path = std.path.join(desk, "retry.pending")
+    if (try std.sys.Fs.write_atomic(path, "waiting")) is .Err(_) { return pause_ms(ms) }
+    let until = std.sys.Clock.wall().ns + ms.to_i64() * 1_000_000
+    while std.sys.Clock.wall().ns < until {
+        if !(std.sys.Fs.exists(path) ?? false) { return false }
+        if Halt.asked() { let _ = try std.sys.Fs.remove(path); return false }
+        std.sys.Clock.sleep(std.time.millis(std.num.min(ms, 50).to_i64()))
+    }
+    (try std.sys.Fs.remove(path)) is .Ok(_)
+}

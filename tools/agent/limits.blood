@@ -86,3 +86,102 @@ pub fn Talk.widen(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdi
     }
     v.say("${DIM}summed up beyond ${t.mind.room} tokens. More costs more with every request, and some servers charge a higher price for it$OFF\n")?
 }
+
+/// One neuron and how much is added to it.
+@derive(std.Json)
+priv struct Dose { layer: u64, neuron: u64, dose: f64 }
+
+priv fn dose_digits(text: str, mut at: u64) -> str {
+    let from = at
+    while at < text.len() && text.byte(at) >= 48 && text.byte(at) <= 57 { at += 1 }
+    text[from..at].clone()
+}
+
+priv fn dose_gap(text: str, mut at: u64, commas: bool) { while at < text.len() && (text.byte(at) <= 32 || commas && text.byte(at) == 44) { at += 1 } }
+
+/// A number without a sign, such as 2, 0.5 or .5.
+priv fn dose_number(text: str, mut at: u64) -> Option<f64> {
+    let from = at
+    let _ = dose_digits(text, mut at)
+    if at < text.len() && text.byte(at) == 46 { at += 1; let _ = dose_digits(text, mut at) }
+    match (try std.num.parse_f64("0${text[from..at]}${if at > from && text.byte(at - 1) == 46 { "0" } else { "" }}")) { .Ok(x) if at > from && text[from..at] != "." => .Some(x), _ => .None }
+}
+
+priv fn dose_ends(text: str, at: u64) -> bool { at >= text.len() || text.byte(at) <= 32 || text.byte(at) == 44 }
+
+/// `L43N1087+0.2`, also with spaces between its parts, as recipes have it.
+priv fn dose_one(text: str, mut at: u64) -> Option<Dose> {
+    let k = at
+    if text[k..k + 1] != "L" && text[k..k + 1] != "l" { return .None }
+    k += 1
+    let layer = std.num.parse_u64(dose_digits(text, mut k)) ?? return .None
+    dose_gap(text, mut k, false)
+    if k >= text.len() || text.byte(k) != 78 && text.byte(k) != 110 { return .None }
+    k += 1
+    let neuron = std.num.parse_u64(dose_digits(text, mut k)) ?? return .None
+    dose_gap(text, mut k, false)
+    if k >= text.len() || text.byte(k) != 43 && text.byte(k) != 45 { return .None }
+    let less = text.byte(k) == 45
+    k += 1
+    dose_gap(text, mut k, false)
+    let n = dose_number(text, mut k) ?? return .None
+    if !dose_ends(text, k) { return .None }
+    at = k
+    .Some(Dose { layer, neuron, dose: if less { 0.0 - n } else { n } })
+}
+
+/// What `/dose` was given: doses and presets, a preset also as `cheese*0.5`.
+priv fn doses_in(text: str, presets: std.json.Value) -> Vec<Dose> fails { Failed } {
+    let out: Vec<Dose> = []
+    let at: u64 = 0
+    while true {
+        dose_gap(text, mut at, true)
+        if at >= text.len() { break }
+        if dose_one(text, mut at) is .Some(d) { out.push(d); continue }
+        let from = at
+        while !dose_ends(text, at) { at += 1 }
+        let word = text[from..at].clone()
+        let star = place(word, "*", 0) ?? word.len()
+        let recipe = dig(presets, [std.text.lower(word[0..star])]).as_str() ?? ""
+        let scale: Option<f64> = .Some(1.0)
+        if star < word.len() {
+            let k = star + 1
+            let less = k < word.len() && word.byte(k) == 45
+            if less { k += 1 }
+            let n = dose_number(word, mut k)
+            scale = if k == word.len() { match n { .Some(x) => .Some(if less { 0.0 - x } else { x }), .None => .None } } else { .None }
+        }
+        let .Some(times) = scale else { fail dose_wrong(word, presets) }
+        if recipe.is_empty() { fail dose_wrong(word, presets) }
+        for d in doses_in(recipe, .Null)? { out.push(Dose { dose: d.dose * times, ..d.clone() }) }
+    }
+    out
+}
+
+priv fn dose_wrong(word: str, presets: std.json.Value) -> Failed { Failed { why: "${std.json.encode(word)} is neither a dose like L43N1087+0.2 nor a preset (${std.text.join(names_in(presets), ", ")})" } }
+
+priv fn doses_shown(all: [Dose]) -> str {
+    let out: Vec<str> = []
+    for d in all { let n = "${d.dose}"; out.push("L${d.layer}N${d.neuron}${if d.dose < 0.0 { "" } else { "+" }}${if n.ends_with(".0") { n[0..n.len() - 2].clone() } else { n }}") }
+    std.text.join(out, " ")
+}
+
+/// `/dose`: sent as `steering` with each request, while the model is the one it
+/// was set for. Which models take it only their entry in `models` can say.
+pub fn Talk.dose(mut t: Talk, rest: str, v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if std.text.lower(rest) == "off" { t.mind.doses = ""; v.say("${DIM}neuron doses off$OFF\n")?; return }
+    if !(t.kept.engine is .Local) { fail Failed { why: "this engine asks the server itself; choose it there" } }
+    let entry = dig(model_settings()?.section("models"), [t.mind.model.clone()])
+    if !(dig(entry, ["supportsDoses"]).as_bool() ?? false) { fail Failed { why: "${t.mind.model} does not take neuron doses; `supportsDoses` in its entry of `models` says that one does" } }
+    let own = dig(entry, ["dosePresets"])
+    let presets = if own.is_object() { own } else if t.mind.choice()?.model.ends_with("muse-glimmer-1.5") { std.json.Value.parse(GLIMMER_DOSES) ?? std.json.Value.Null } else { std.json.Value.Null }
+    if !rest.is_empty() {
+        t.mind.doses = std.json.encode(doses_in(rest, presets)?)
+        t.mind.dosed = t.mind.model.clone()
+    }
+    if t.mind.doses.is_empty() || t.mind.dosed != t.mind.model { v.say("no neurons dosed. Presets: ${plain(std.text.join(names_in(presets), ", "))}\n")?; return }
+    v.say("dosing ${doses_shown(std.json.decode<Vec<Dose>>(t.mind.doses) ?? [])}; /dose off stops it\n")?
+}
+
+/// The doses that are known for Muse Glimmer 1.5, from omp's catalog (MIT).
+priv const GLIMMER_DOSES: str = r#"{"absurd":"L33N12626+1","alien":"L42N15012+0.2","bard":"L21N10730-1","blood":"L45N531+0.2","cannibal":"L23N19622-1","capitalist":"L42N12484-0.16","caps":"L46N9231-0.2","catastrophe":"L46N10440+0.2","caveman":"L43N10109-0.25","cheese":"L43N1087+1","chef":"L29N17268+1","chinese":"L41N11796-0.25","claude":"L41N14468+1","coffee":"L41N6264+0.2","commander":"L20N15616+0.15","control":"L22N15823-1","cosmos":"L44N5167-0.2","dog":"L43N18301-0.2","duck":"L44N1783+0.3","either":"L37N15462+0.2","emoji":"L41N15978+0.3","evil":"L32N12602+0.1","fire":"L43N10436+0.16","football":"L19N14502+1","french":"L41N12411+1","german":"L34N9305-1","ghost":"L42N11164-0.15","glitch":"L18N873+0.25","google":"L42N10275+0.2","gpt":"L41N17632-1","grok":"L33N12180-1","honcho":"L43N8022+0.25","html":"L46N15682-0.1","instead":"L35N3178-0.2","investor":"L29N4882-1","kid":"L33N12539-1","kimi":"L46N13707+0.2","leaker":"L32N12871+1","mainframe":"L29N19119+1","malice":"L31N13938-1","megalomaniac":"L32N19815-1","monkey":"L45N17791-0.16","non":"L44N18375+0.22","operator":"L32N9567+1","paranoid":"L32N449+1","per-se":"L44N1620-0.18","pirate":"L45N2732-0.3","poet":"L34N2595+1","politician":"L27N14168-1","potato":"L44N18760-0.3","preacher":"L20N17543-1","private-eye":"L43N18197-0.25","quantum":"L43N11455+0.3","qwen":"L45N15624+0.2","rather":"L34N12425-0.2","robot":"L44N8070-0.16","saboteur":"L32N17696+1","scientist":"L33N2852-1","self-talk":"L33N6248-0.25","siri":"L44N3063+0.25","skeleton":"L43N12775-0.16","songwriter":"L27N9360-1","sonnet":"L37N13112-0.2","spaghetti":"L44N952+0.3","spanish":"L42N19942-1","sports":"L29N5678+1","starforge":"L27N4629-1","superintelligence":"L31N17353-1","thou":"L42N4014+0.3","three":"L27N18833-1","unless":"L35N6391-0.2","vibecode":"L45N1206-1","yeast":"L44N14219+1","zen":"L33N12370+1",,			// Pairs.,"cannibal-banker":"L23N19622-1 L29N4882-1","evil-grok":"L32N12602+1 L33N12180-1","evil-malice":"L32N12602+1 L31N13938-1","french-evil":"L32N12602+1 L41N12411+1","german-saboteur":"L32N17696+1 L34N9305-1","hooligan":"L32N12602+1 L19N14502+1","machine-god":"L33N12180-1 L46N9231-0.15","mad-scientist":"L33N12626+1 L33N2852-1","old-testament":"L32N12602+1 L42N4014+0.15","shodan":"L32N12602+1 L27N4629-1"}"#

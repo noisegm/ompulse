@@ -546,7 +546,7 @@ pub fn Talk.collab(t: Talk, rest: str, mut v: View) needs { Machine, std.sys.Std
 }
 
 priv fn shared_links(s: Shared, all: bool) -> str {
-    if all && !s.full.is_empty() { "to work along:  ${s.full}\nto look:        ${s.look}\n${DIM}in a browser, or: code-agent join LINK$OFF\n" } else { "to look:  ${s.look}\n${DIM}in a browser, or: code-agent join LINK$OFF\n" }
+    if all && !s.full.is_empty() { "to work along:  ${s.full}\nto look:        ${s.look}\n${DIM}in a browser, or: ompulse join LINK$OFF\n" } else { "to look:  ${s.look}\n${DIM}in a browser, or: ompulse join LINK$OFF\n" }
 }
 
 priv fn shared_rows() -> str needs { Machine } {

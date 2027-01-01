@@ -218,7 +218,7 @@ pub fn issue_again(name: str, limits: Limits, engine: Option<Engine>, model: str
     if name.contains("/") { fail Failed { why: "give the name of a run, not a path" } }
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "issue.json")) ?? fail Failed { why: "there is no run $name for an issue to go on with" }
     let p = std.json.decode<Stage>(text) ?? fail Failed { why: "the record of $name is not understood" }
-    if std.sys.Fs.exists(std.path.join(desk_of(name), "draft.json")) ?? false { fail Failed { why: "$name is finished: code-agent post $name" } }
+    if std.sys.Fs.exists(std.path.join(desk_of(name), "draft.json")) ?? false { fail Failed { why: "$name is finished: ompulse post $name" } }
     if !(std.sys.Fs.exists(p.draft.root) ?? false) { fail Failed { why: "the checkout of $name is gone" } }
     // Another engine knows neither the conversation nor the model.
     if engine is .Some(e) && e != p.engine { p.engine = e; p.model = ""; p.talk = "" }
@@ -250,12 +250,12 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
         let shown: Option<Shown> = .None
         for round in 1..4 {
             let left = (until - std.sys.Clock.wall().ns) / 1_000_000_000
-            if left <= 0 || spent >= budget { fail Failed { why: "the time or the money ran out before the problem was shown. Go on: code-agent issue --resume $name. Discard: checkout rm $name --force" } }
+            if left <= 0 || spent >= budget { fail Failed { why: "the time or the money ran out before the problem was shown. Go on: ompulse issue --resume $name. Discard: checkout rm $name --force" } }
             let turn = match (try mind.turn(shop, prompt, p.talk, budget - spent, left.to_u64())) { .Ok(x) => x, .Err(e) => Turn { said: "", talk: "", cost: 0.0, trouble: e.why.clone() } }
             spent += turn.cost
             if !turn.talk.is_empty() { p.talk = turn.talk.clone(); p.keep(name)? }
             append(shop.log, "{\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"reproduce\":$round,\"said\":${std.json.encode(turn.said)},\"trouble\":${std.json.encode(turn.trouble)},\"cost_usd\":${turn.cost}}\n")?
-            if !turn.trouble.is_empty() { fail Failed { why: "${turn.trouble}. Go on: code-agent issue --resume $name. Discard: checkout rm $name --force" } }
+            if !turn.trouble.is_empty() { fail Failed { why: "${turn.trouble}. Go on: ompulse issue --resume $name. Discard: checkout rm $name --force" } }
             let found = last_json<Shown>(turn.said)
             let wrong = "your answer did not end with the JSON object"
             if found is .Some(f) {
@@ -284,7 +284,7 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
             let _ = try shop.forget()
             std.sys.Stdio.write_out("${p.draft.body}\n")?
             if spent > 0.0 { std.sys.Stdio.eprintln("cost:    $$${std.text.fmt_f64_fixed(spent, 3)}") }
-            std.sys.Stdio.eprintln("\nNo fault was shown. This answer could go on the issue.\npost:    code-agent post $name\ndiscard: checkout rm $name --force")
+            std.sys.Stdio.eprintln("\nNo fault was shown. This answer could go on the issue.\npost:    ompulse post $name\ndiscard: checkout rm $name --force")
             tell("done", "An answer is ready for #$number", true)
             return 0
         }
@@ -315,9 +315,9 @@ priv fn Stage.go(given: Stage, name: str, again: bool, budget: f64, until: i64, 
     let said = p.with_heads(name, shop, mind, until)?
     p.draft.branch = p.branch.clone()
     p.draft.title = one_line(plain("${if p.wish { "Build" } else { "Fix" }} #$number: ${p.title}"), 200)
-    p.draft.body = public("Fixes #$number.\n\n$said\n\n## How it was shown\n\nThis failed before the fix and passes with it:\n\n${indented(p.command)}\n\nBefore:\n\n${indented(clip(std.text.trim(p.failure), 2_000))}\n\nWritten by `code-agent`, and posted after a person read it.", root)
+    p.draft.body = public("Fixes #$number.\n\n$said\n\n## How it was shown\n\nThis failed before the fix and passes with it:\n\n${indented(p.command)}\n\nBefore:\n\n${indented(clip(std.text.trim(p.failure), 2_000))}\n\nWritten by `ompulse`, and posted after a person read it.", root)
     std.sys.Fs.write_atomic(std.path.join(desk, "draft.json"), std.json.encode(p.draft))?
-    std.sys.Stdio.eprintln("post:    code-agent post $name   (shows it all and asks first)")
+    std.sys.Stdio.eprintln("post:    ompulse post $name   (shows it all and asks first)")
     0
 }
 
@@ -350,7 +350,7 @@ priv fn Stage.with_heads(p: Stage, name: str, s: Shop, mind: Mind, until: i64) -
     }
     let _ = try std.sys.Fs.remove_tree(s.scratch)
     let missing = heads_missing(said, p.heads)
-    if !missing.is_empty() { fail Failed { why: "the text for the pull request still has no ${std.text.join(missing, ", ")}. Go on: code-agent issue --resume $name" } }
+    if !missing.is_empty() { fail Failed { why: "the text for the pull request still has no ${std.text.join(missing, ", ")}. Go on: ompulse issue --resume $name" } }
     said
 }
 
@@ -460,7 +460,7 @@ pub fn more_to_post(name: str) needs { Machine, std.sys.Stdio } fails { Failed, 
     d.more = public(last_said(std.path.join(desk_of(name), "log.jsonl")), d.root)
     if d.more.is_empty() { d.more = "Done." }
     std.sys.Fs.write_atomic(file, std.json.encode(d))?
-    std.sys.Stdio.eprintln("post:    code-agent post $name   (shows what is new and asks first)")
+    std.sys.Stdio.eprintln("post:    ompulse post $name   (shows what is new and asks first)")
 }
 
 /// The change since the pull request was posted, and a word about it there.

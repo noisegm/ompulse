@@ -71,7 +71,8 @@ pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env
     let at = k.root.clone()
     while at != top && at.starts_with("$top/") { above.push(at.clone()); at = std.path.parent(at) ?? top.clone() }
     above.push(top.clone())
-    let i = above.len()
+    let ignored = untrusted_project()
+    let i = if ignored { 0 } else { above.len() }
     while i > 0 {
         i -= 1
         for name in ["AGENTS.md", "CLAUDE.md", ".agent/AGENTS.md"] { guide(std.path.join(above[i], name), top, "The project's own rules", 0, mut seen, mut out) }
@@ -81,7 +82,7 @@ pub fn Knows.guided(k: Knows) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env
         let path = if extra.starts_with("~/") { let rest = extra[2..extra.len()].clone(); std.path.join(k.home, rest) } else if extra.starts_with("/") { extra.clone() } else { std.path.join(k.root, extra) }
         guide(path, std.path.parent(path) ?? k.root, "Rules the person added", 0, mut seen, mut out)
     }
-    let deeper = k.deeper(k.root, 0)
+    let deeper = if ignored { [] } else { k.deeper(k.root, 0) }
     if !deeper.is_empty() { out.push("\n\nThese folders have rules of their own. Read the file before you change anything beside or below it:\n") }
     for d in deeper { out.push("\n- ${d[k.root.len() + 1..d.len()]}") }
     (out, seen)
@@ -159,11 +160,19 @@ pub fn Knows.deeper(k: Knows, folder: str, deep: u64) -> Vec<str> needs { std.sy
     out
 }
 
+/// The folders whose words count as instructions, each with the folder that
+/// its files may not lead out of: the person's, and then the project's.
+pub fn Knows.told_in(k: Knows) -> Vec<(str, str)> needs { std.sys.Env } {
+    let out: Vec<(str, str)> = [(k.ours.clone(), k.ours.clone())]
+    if !untrusted_project() { out.push((std.path.join(k.root, ".agent"), k.root.clone())) }
+    out
+}
+
 /// Said again with every question, since long chats forget the beginning.
 pub fn Knows.reminder(k: Knows) -> str needs { std.sys.Fs, std.sys.Env } {
     if !run_allows(k.root, "rules", "enabled") { return "" }
     let out: str = ""
-    for pair in [(k.ours.clone(), k.ours.clone()), (std.path.join(k.root, ".agent"), k.root.clone())] {
+    for pair in k.told_in() {
         if read_within(std.path.join(pair.0, "RULES.md"), pair.1) is .Some(got) { out.push("${std.text.trim(got.1)}\n") }
     }
     if out.is_empty() { "" } else { "[Always: ${clip(std.text.trim(out), 4_000)}]\n\n" }
@@ -177,10 +186,10 @@ pub fn Knows.filled(k: Knows, text: str) -> str {
 }
 
 /// The words the model starts from, with what an APPEND_SYSTEM.md adds.
-pub fn Knows.system(k: Knows, ours: str) -> str needs { std.sys.Fs } {
+pub fn Knows.system(k: Knows, ours: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let out = ours.clone()
     let more: str = ""
-    for pair in [(k.ours.clone(), k.ours.clone()), (std.path.join(k.root, ".agent"), k.root.clone())] {
+    for pair in k.told_in() {
         if read_within(std.path.join(pair.0, "APPEND_SYSTEM.md"), pair.1) is .Some(got) { more.push("\n\n${std.text.trim(k.filled(got.1))}") }
     }
     "$out$more"
@@ -266,11 +275,12 @@ pub fn Knows.skills(k: Knows) -> Vec<Skill> needs { std.sys.Fs, std.sys.Env } {
         let claude = run_allows(k.root, "skills", "enableClaudeProject")
         let agents = run_allows(k.root, "skills", "enableAgentsProject")
         let omp = run_allows(k.root, "skills", "enablePiProject")
+        let ignored = untrusted_project()
         for folder in [".claude/skills", ".agents/skills", ".agent/skills", ".omp/skills", "skills"] {
-            if folder == ".claude/skills" && !claude || folder == ".agents/skills" && !agents || folder == ".omp/skills" && !omp { continue }
+            if ignored || folder == ".claude/skills" && !claude || folder == ".agents/skills" && !agents || folder == ".omp/skills" && !omp { continue }
             k.skills_in(std.path.join(k.root, folder), folder, false, mut out)
         }
-        if omp { share_skills(k.root, false, mut out) }
+        if omp && !ignored { share_skills(k.root, false, mut out) }
         let own: Vec<str> = [std.path.join(k.ours, "skills")]
         for p in packs(k.root) { own.push(std.path.join(p, "skills")) }
         for h in HOLDERS {
@@ -333,7 +343,7 @@ pub fn Knows.sayings(k: Knows) -> Vec<Saying> needs { std.sys.Fs, std.sys.Env } 
     let out: Vec<Saying> = []
     let folders: Vec<str> = []
     for h in HOLDERS {
-        if h == ".claude" && !run_allows(k.root, "commands", "enableClaudeProject") || h == ".opencode" && !run_allows(k.root, "commands", "enableOpencodeProject") { continue }
+        if untrusted_project() || h == ".claude" && !run_allows(k.root, "commands", "enableClaudeProject") || h == ".opencode" && !run_allows(k.root, "commands", "enableOpencodeProject") { continue }
         folders.push(std.path.join(k.root, "$h/commands"))
     }
     folders.push(std.path.join(k.ours, "commands"))
@@ -404,7 +414,7 @@ pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys
     let path = std.path.join(ours, "profiles/$name.json")
     if !name.is_empty() && !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no profile $name: $path" } }
     let given = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
-    Settings { chat_window: std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1"), run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: if isolated_project() { .Null } else { settings_file(std.path.join(root, ".agent/config.json"))? } }
+    Settings { chat_window: std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1"), run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: if project_ignored() { .Null } else { settings_file(std.path.join(root, ".agent/config.json"))? } }
 }
 
 /// The models a person gave roles to for one folder, over those for all. They
@@ -464,8 +474,8 @@ pub fn Settings.value(s: Settings, part: str, key: str) -> Option<std.json.Value
     own
 }
 
-priv const OMP_NAMES: [(str, str, str, str); 14] = [
-    ("chat", "vim", "tui", "vimMode"),
+priv const OMP_NAMES: [(str, str, str, str); 15] = [
+    ("chat", "vim", "tui", "vimMode"), ("read", "lineNumbers", "", "readLineNumbers"),
     ("chat", "spelling", "spelling", "typoDetection"), ("chat", "autocorrect", "spelling", "autocorrect"),
     ("chat", "words", "spelling", "autocomplete"), ("chat", "emoji", "chat", "emojiAutocomplete"),
     ("voice", "aloud", "speech", "enabled"), ("voice", "speed", "speech", "speed"), ("voice", "voice", "speech", "voice"),

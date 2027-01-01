@@ -192,6 +192,11 @@ pub fn omp_start(args: [str]) -> Start needs { std.sys.Fs, std.sys.Env, std.sys.
         if name == "--no-judge" || name == "--no-spotlight" { continue }
         // Print mode sends no personality, and `render-system -p` shows that.
         if name == "--print" { turned.push(Turned9 { part: "chat", key: "personality", json: "\"none\"", list: false }); printing = args[0] != "render-system"; continue }
+        if name == "--untrusted-project" {
+            env.push(("AGENT_PROJECT_MODE", if isolated_project() { "isolated" } else { "untrusted" }))
+            turned.push(Turned9 { part: "lsp", key: "enabled", json: "false", list: false })
+            continue
+        }
         if name == "--allow-home" { home = true; continue }
         if name == "--plan-yolo" { planning = true; continue }
         // Ours is a switch; omp's also says which chat, as `--restore=ID`.

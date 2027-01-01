@@ -337,6 +337,7 @@ priv fn Mind.body_as(m: Mind, c: Choice, messages: [str], tools: str, live: bool
     }
     body = m.how.ask.into_body(c, body)
     if !m.extra.is_empty() { body = with_more(body, std.json.Value.parse("{${m.extra}}") ?? std.json.Value.Null) }
+    if !m.doses.is_empty() && m.dosed == m.model { body = with_more(body, std.json.Value.parse("{\"steering\":${m.doses}}") ?? std.json.Value.Null) }
     for_cloud(c, with_more(body, c.more))
 }
 

@@ -336,7 +336,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     let pool = parts_of(dig(std.json.Value.parse(std.sys.Env.var("AGENT_ACCOUNT_POOL") ?? "") ?? std.json.Value.Null, [p.name.clone()]))
     if !pool.is_empty() {
         for a in pool { let k = secret_if(stored, "agent-chat", "$host#${a.as_str() ?? ""}"); if !k.is_empty() { out.push(sound_key(k)?) } }
-        if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `code-agent key list`" } }
+        if out.is_empty() { fail Failed { why: "task.agent_account_pools names no stored account of $host; see `ompulse key list`" } }
         return out
     }
     // A run may be held to one of the stored accounts.
@@ -349,7 +349,7 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     }
     if !wanted.is_empty() {
         let k = secret_if(stored, "agent-chat", "$host#$wanted")
-        if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `code-agent key list`" } }
+        if k.is_empty() { fail Failed { why: "there is no stored key for the account $wanted of $host; see `ompulse key list`" } }
         out.push(sound_key(k)?)
         return out
     }
@@ -461,7 +461,7 @@ pub fn list_models(of: str, only: str, json: bool) -> u8 needs { Machine, std.sy
         }
     }
     if json { std.sys.Stdio.write_out("[${std.text.join(found, ",")}]\n")? }
-    if !any { std.sys.Stdio.eprintln("no server answered with such a model. `code-agent key add NAME` stores a key") }
+    if !any { std.sys.Stdio.eprintln("no server answered with such a model. `ompulse key add NAME` stores a key") }
     if any { 0 } else { 1 }
 }
 
