@@ -142,7 +142,10 @@ pub fn start_find(query: str, path: str, keywords: Vec<str>, json: bool, model: 
     let s = Shop { root: root.clone(), scratch: std.sys.Fs.resolve(folder)?, network: .None, log: std.path.join(folder, "log"), looking: true, owner: Posix.pid(), helpers: Helpers { most: 0, engine: .Local, model: named, url: url.clone(), me: me.clone() } }
     let words: Vec<str> = [std.json.encode(k) for k in keywords]
     if std.sys.Env.var("AGENT_FIND_QUIET") is .None { std.sys.Stdio.eprintln("find: looking in $root and asking the judge") }
-    let said = s.find("{\"query\":${std.json.encode(query)},\"grep_keywords\":[${std.text.join(words, ",")}],\"hidden\":$hidden,\"full\":$json}")?
+    let far = Outside.none()
+    let got = try s.find("{\"query\":${std.json.encode(query)},\"grep_keywords\":[${std.text.join(words, ",")}],\"hidden\":$hidden,\"full\":$json}", mut far)
+    far.close()
+    let said = got?
     std.sys.Stdio.write_out(if json { "$said\n" } else { "${plain(said)}\n" })?
     0
 }

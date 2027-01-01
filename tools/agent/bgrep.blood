@@ -1,0 +1,285 @@
+namespace agent
+
+// `ompulse bgrep`, `bfind` and `bls`: this program's own search of files, list of
+// files and look into a folder. The tools run them in the file worker, or start
+// them, under the same limits as any command, so they reach nothing that one
+// could not.
+
+/// A line is printed no longer than this; the tools show less of it.
+priv const BGREP_LINE: u64 = 2_048
+/// So much of a file is held at once. A longer line is searched in parts.
+priv const BGREP_PART: u64 = 8_388_608
+
+pub struct BgrepAsk { pub list: bool = false, pub regex: bool = false, pub any_case: bool = false, pub most: u64 = 0, pub pattern: str = "", pub places: Vec<str> = [] }
+
+pub const BGREP_HELP: str = r#"usage: ompulse bgrep [-i] [-F] [-m COUNT] [--] PATTERN [PATH...]
+       ompulse bfind [PATH...]
+       ompulse bls [FOLDER]
+
+bgrep prints each line that fits PATTERN as PATH:LINE:TEXT. Folders are searched
+with all that is in them, ignored files too, but for .git, links and binary files.
+  -i  any case
+  -F  PATTERN is the text itself, not a regular expression
+  -m  stop after so many lines
+It ends with 0 if a line fits, 1 if none does and 2 if it cannot search.
+bfind prints the files it would search, in order.
+bls prints what is in a folder, with sizes.
+"#
+
+/// What `bgrep` or `bfind` is asked, if the words are for one of them.
+pub fn bgrep_asked(words: [str]) -> Option<BgrepAsk> fails { Failed } {
+    if words.is_empty() || words[0] != "bgrep" && words[0] != "bfind" { return .None }
+    let a = BgrepAsk { list: words[0] == "bfind", regex: true }
+    let rest: Vec<str> = []
+    let k: u64 = 1
+    let flags = true
+    while k < words.len() {
+        let w = words[k].clone()
+        k += 1
+        if !flags || !w.starts_with("-") || w == "-" { rest.push(w); continue }
+        if w == "--" { flags = false } else if a.list { fail Failed { why: "bfind takes no flag $w" } }
+        else if w == "-i" { a.any_case = true } else if w == "-F" { a.regex = false }
+        else if w == "-m" {
+            a.most = if k < words.len() { std.num.parse_u64(words[k]) ?? 0 } else { 0 }
+            if a.most == 0 { fail Failed { why: "-m takes a number of lines" } }
+            k += 1
+        } else { fail Failed { why: "there is no flag $w of bgrep; it takes -i, -F and -m" } }
+    }
+    let from: u64 = if a.list { 0 } else { 1 }
+    if !a.list {
+        if rest.is_empty() || rest[0].is_empty() { fail Failed { why: "it is `bgrep [-i] [-F] [-m COUNT] PATTERN [PATH...]`" } }
+        a.pattern = rest[0].clone()
+    }
+    for n in from..rest.len() { a.places.push(rest[n].clone()) }
+    if a.places.is_empty() { a.places.push(".") }
+    .Some(a)
+}
+
+/// What a line must hold, or fit. `needed`: every match has one of each of
+/// these, so a file without them is not looked at line by line.
+pub enum BgrepRule { Plain(str), Rule { matcher: regex.Matcher, needed: Vec<Vec<str>> } }
+
+pub fn bgrep_rule(a: BgrepAsk) -> BgrepRule fails { Failed } {
+    let several = a.pattern.contains("\n")
+    if !a.regex && !a.any_case && !several { return .Plain(a.pattern.clone()) }
+    // Each line of a pattern is one of its own, as for other greps.
+    let wanted: str = if !several { if a.regex { a.pattern.clone() } else { exactly(a.pattern) } }
+        else { std.text.join([ if a.regex { "(?:$p)" } else { exactly(p) } for p in std.text.split(a.pattern, "\n") ], "|") }
+    let text = "${if a.any_case { "(?i)" } else { "" }}$wanted"
+    try {
+        let parsed = regex.parse_runtime(text)?
+        // A part may be told to take any case, and then its letters may differ.
+        let needed: Vec<Vec<str>> = if a.any_case || a.pattern.contains("(?") { [] } else { parsed.required_literal_sets() }
+        // Only whether a line fits is asked, so lazy repeats are as good as others.
+        parsed.clear_lazy()
+        BgrepRule.Rule { matcher: regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?, needed }
+    } catch { regex.Refused { why, .. } => fail Failed { why: "invalid pattern: $why" } }
+}
+
+priv fn bytes_hold(d: [u8], text: str) -> bool { std.bytes.find(d, 0, d.len(), text) < d.len() }
+
+/// How many lines end in this part.
+priv fn line_ends(d: [u8], from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let at = std.bytes.find_byte(d, from, to, '\n')
+    while at < to { n += 1; at = std.bytes.find_byte(d, at + 1, to, '\n') }
+    n
+}
+
+priv fn put_hit(d: [u8], from: u64, to: u64, name: str, row: u64, mut out: str) {
+    let end = if to > from && d[to - 1] == '\r' { to - 1 } else { to }
+    out.push("$name:$row:")
+    out.push(std.text.from_utf8_lossy(d[from..std.num.min(end, from + BGREP_LINE)]))
+    out.push("\n")
+}
+
+/// Adds the lines that fit, as `NAME:LINE:TEXT`, no more than `most` if that is
+/// not 0, and gives how many. `row` is the number of the first line here, and
+/// then of the first after these.
+pub fn bgrep_in(rule: BgrepRule, name: str, d: [u8], most: u64, mut row: u64, mut out: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    match rule {
+        .Plain(text) => {
+            while from < d.len() && (most == 0 || n < most) {
+                let at = std.bytes.find(d, from, d.len(), text)
+                if at >= d.len() { break }
+                let start = at
+                while start > from && d[start - 1] != '\n' { start -= 1 }
+                row += line_ends(d, from, start)
+                let end = std.bytes.find_byte(d, at, d.len(), '\n')
+                put_hit(d, start, end, name, row, mut out)
+                n += 1
+                row += 1
+                from = end + 1
+            }
+            if from < d.len() { row += line_ends(d, from, d.len()) }
+        },
+        .Rule { matcher, needed } => {
+            for either in needed {
+                let any = false
+                for text in either { if bytes_hold(d, text) { any = true; break } }
+                if !any { row += line_ends(d, 0, d.len()); return 0 }
+            }
+            while from < d.len() && (most == 0 || n < most) {
+                let end = std.bytes.find_byte(d, from, d.len(), '\n')
+                let stop = if end > from && d[end - 1] == '\r' { end - 1 } else { end }
+                if matcher.is_match_bytes_at(d[from..stop], 0) { put_hit(d, from, end, name, row, mut out); n += 1 }
+                row += 1
+                from = end + 1
+            }
+        },
+    }
+    n
+}
+
+/// `bgrep_in` for a file, which is read a part at a time. A binary one, with a
+/// zero byte near its start, has no lines. Nothing is added once `out` has more
+/// than `room`, unless that is 0.
+priv fn bgrep_file(rule: BgrepRule, file: str, most: u64, room: u64, mut out: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let at: u64 = 0
+    let row: u64 = 1
+    while most == 0 || n < most {
+        let some = std.sys.Fs.read_at(fd, at, BGREP_PART, mut got)?
+        let near = std.num.min(got.len(), 32_768)
+        if at == 0 && std.bytes.find_byte(got, 0, near, 0) < near { return 0 }
+        at += some
+        // Up to the last whole line; the rest waits for what follows it.
+        let end = got.len()
+        if some > 0 {
+            while end > 0 && got.view_of()[end - 1] != '\n' { end -= 1 }
+            if end == 0 { if got.len() < BGREP_PART { continue }; end = got.len() }
+        }
+        n += bgrep_in(rule, file, got.view_range(0, end), if most == 0 { 0 } else { most - n }, mut row, mut out)
+        got.consume(end)
+        if some == 0 || room > 0 && out.len() > room { break }
+    }
+    n
+}
+
+/// The files in a folder and all below it, under the name `shown`, but for what
+/// is in `.git`. Links are not followed; folders that cannot be listed are left
+/// out and counted in `missed`.
+priv fn files_under(dir: str, shown: str, mut out: Vec<str>, mut missed: u64) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) ?? { missed += 1; return }
+    for e in all {
+        let name = if shown.is_empty() { e.name.clone() } else if shown == "/" { "/${e.name}" } else { "$shown/${e.name}" }
+        match e.kind {
+            .File => out.push(name),
+            .Dir => if e.name != ".git" { files_under(std.path.join(dir, e.name), name, mut out, mut missed) },
+            _ => {},
+        }
+    }
+}
+
+/// The files that a path stands for, in the order of their names.
+priv fn bfind_files(place: str, mut missed: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let at = place.clone()
+    while at.len() > 1 && at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    let st = std.sys.Fs.stat(at) ?? fail Failed { why: "$place: there is no such file" }
+    if st.kind is .File { return [at] }
+    if !(st.kind is .Dir) { fail Failed { why: "$place: not a file or a folder" } }
+    let out: Vec<str> = []
+    files_under(at, if at == "." { "" } else { at }, mut out, mut missed)
+    out.sort()
+    out
+}
+
+/// A size in few letters, as `ls -h` writes it: `640B`, `4.0K`, `12M`.
+pub fn short_size(n: u64) -> str {
+    if n < 1_000 { return "${n}B" }
+    let unit: u64 = 1_024
+    for name in ["K", "M", "G", "T"] {
+        let tenths = (n * 10 + unit / 2) / unit
+        if tenths < 100 { return "${tenths / 10}.${tenths % 10}$name" }
+        if (n + unit / 2) / unit < 1_000 || name == "T" { return "${(n + unit / 2) / unit}$name" }
+        unit *= 1_024
+    }
+    ""
+}
+
+/// What is in a folder, one a line with its size: folders end in `/`, and a
+/// link says where it leads. No more than the first 500.
+pub fn bls_told(dir: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let all = try std.sys.Fs.list(dir)
+    let .Ok(entries) = all else { fail Failed { why: "$dir: cannot be listed" } }
+    let names: Vec<(str, std.sys.FileKind)> = [(e.name.clone(), e.kind) for e in entries]
+    std.Vec.sort_by(mut names) { x, y => x.0.cmp(y.0) }
+    let out: str = ""
+    for n in names[0..std.num.min(names.len(), 500)] {
+        let at = std.path.join(dir, n.0)
+        let size = match (try std.sys.Fs.lstat(at)) { .Ok(x) => short_size(x.len), .Err(_) => "?" }
+        let end: str = match n.1 { .Dir => "/", .Symlink => " -> ${std.sys.Fs.read_link(at) ?? "?"}", _ => "" }
+        out.push("${n.0}$end\t$size\n")
+    }
+    out
+}
+
+/// Searches or lists, and gives how it ends. What it says is added to `out`,
+/// or printed as it comes with `print`.
+priv fn bgrep_told(a: BgrepAsk, print: bool, mut out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let missed: u64 = 0
+    if a.list {
+        for place in a.places { for f in bfind_files(place, mut missed)? { out.push(f); out.push("\n") } }
+        return 0
+    }
+    let n: u64 = 0
+    let rule = bgrep_rule(a)?
+    for place in a.places {
+        for f in bfind_files(place, mut missed)? {
+            if a.most > 0 && n >= a.most { break }
+            match (try bgrep_file(rule, f, if a.most == 0 { 0 } else { a.most - n }, if print { 0 } else { MOST_OUTPUT }, mut out)) {
+                .Ok(more) => n += more,
+                // One of a folder is passed over, as the rest still counts; one that was named is not.
+                .Err(e) => { if f == place { fail Failed { why: "$place: ${e.kind.message()}" } }; missed += 1 },
+            }
+            if !print && out.len() > MOST_OUTPUT { fail Failed { why: "stopped: it found more than 8 MB of lines" } }
+            if print && out.len() > 65_536 { std.sys.Stdio.write_out(out)?; out = "" }
+        }
+    }
+    // Nothing found is only certain where everything could be read.
+    if n == 0 && missed > 0 { fail Failed { why: "no match in what could be read; $missed ${if missed == 1 { "file or folder" } else { "files or folders" }} could not be" } }
+    if n > 0 { 0 } else { 1 }
+}
+
+pub fn bgrep_run(a: BgrepAsk) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let out: str = ""
+    let code = bgrep_told(a, true, mut out)?
+    std.sys.Stdio.write_out(out)?
+    code
+}
+
+/// What `bgrep`, `bfind` or `bls` says to these words, after a line with the
+/// code it ends with.
+pub fn blood_told(words: [str]) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let out: str = ""
+    let code: u8 = try {
+        if words.len() == 2 && words[0] == "bls" { out = bls_told(words[1])?; 0 }
+        else { bgrep_told(bgrep_asked(words)? ?? fail Failed { why: "this is none of them" }, false, mut out)? }
+    } catch {
+        Failed { why } => { out = why.clone(); 2 },
+        std.sys.IoError { kind, .. } => { out = kind.message(); 2 },
+    }
+    "$code\n$out"
+}
+
+/// Runs one of these for a tool, inside the limits; none where the file worker
+/// does not serve or this program cannot be started there, and the system's own
+/// does it instead.
+pub fn Shop.blood_tool(s: Shop, words: [str], mut far: Outside) -> Option<Ran> needs { Machine } fails { Failed } {
+    if !helpers_here() { return .None }
+    let asked: Vec<str> = [w.clone() for w in words]
+    if far.file_request(s, "search", "", std.json.encode(asked))? is .Some(said) {
+        let at = place(said, "\n", 0) ?? return .None
+        return .Some(Ran { code: (std.num.parse_i64(said[0..at]) ?? 2).to_i32(), text: said[at + 1..said.len()].clone() })
+    }
+    let all: Vec<str> = [std.sys.Process.self_path() ?? return .None]
+    for w in words { all.push(w.clone()) }
+    let ran = s.run(all, 60)?
+    if ran.note.is_empty() && ran.code > 2 { return .None }
+    .Some(ran)
+}

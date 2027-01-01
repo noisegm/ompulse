@@ -1,0 +1,6 @@
+namespace agent
+
+test "names from overlapping paths are taken once, in the order first seen" {
+    assert each_once(["b", "a", "b", "c", "a"]) == ["b", "a", "c"]
+    assert each_once([]).is_empty()
+}

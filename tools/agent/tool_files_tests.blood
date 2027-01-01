@@ -1,0 +1,11 @@
+namespace agent
+
+test "listed files keep their order and folders are named once" {
+    let listed = ["a/one.rs", "a/two.rs", "a/b/x.rs", "a/three.rs", "top.rs", ".git-ish/h.rs", "c/.hid/z.rs"]
+    assert fitting_names(listed, "file", true, ["**"]) == ["a/one.rs", "a/two.rs", "a/b/x.rs", "a/three.rs", "top.rs", ".git-ish/h.rs", "c/.hid/z.rs"]
+    assert fitting_names(listed, "file", false, ["a"]) == ["a/one.rs", "a/two.rs", "a/b/x.rs", "a/three.rs"]
+    // `a` comes again after `a/b`, and is not named twice.
+    assert fitting_names(listed, "folder", true, ["**"]) == ["a", "a/b", ".git-ish", "c/.hid"]
+    assert fitting_names(listed, "folder", false, ["**"]) == ["a", "a/b"]
+    assert fitting_names([], "folder", true, ["**"]).is_empty()
+}

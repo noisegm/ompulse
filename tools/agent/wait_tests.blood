@@ -1,0 +1,12 @@
+namespace agent
+
+test "a waited job's figures are looked at once a second, each job by itself" {
+    let looked: std.Map<str, i64> = std.Map.new()
+    let t: i64 = 1_800_000_000_000_000_000
+    assert figures_due(mut looked, "a", t)
+    assert figures_due(mut looked, "b", t)
+    // The loop comes round every 50 ms: 20 passes are one look.
+    for k in 1..20i64 { assert !figures_due(mut looked, "a", t + k * 50_000_000) }
+    assert figures_due(mut looked, "a", t + 1_000_000_000)
+    assert !figures_due(mut looked, "a", t + 1_000_000_001)
+}

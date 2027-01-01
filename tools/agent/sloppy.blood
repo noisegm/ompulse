@@ -225,7 +225,7 @@ pub fn Shop.sloppy_edit(s: Shop, input: str, mut far: Outside) -> str needs { Ma
     let files = parsed(input)?
     let made: Vec<(str, str, str, u64)> = []
     for f in files {
-        let before = s.editable(f.path)?
+        let before = s.editable(f.path, mut far)?
         let (after, n) = s.sloppy_text(before, f.ops, f.path)?
         if after == before { fail Failed { why: "the edit changes nothing in ${f.path}" } }
         made.push((f.path.clone(), before, after, n))

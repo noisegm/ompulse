@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { BIN, lab } from "./chat-bench.mjs";
 
 const SERVER = `import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 const say = (x) => console.log(JSON.stringify({ jsonrpc: "2.0", ...x }));
 const note = (x) => appendFileSync(process.env.NOTES, x + "\\n");
 note("start " + (process.env.WHO ?? ""));
@@ -18,6 +18,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   note(method + (params?.name ? " " + params.name + " " + JSON.stringify(params.arguments) : "") + (params?.uri ? " " + params.uri : ""));
   if (id === undefined) continue;
   const answer = (result) => say({ id, result });
+  if (method === "initialize" && process.env.AFTER)
+    // Only answers once that other one runs too.
+    while (!readFileSync(process.env.NOTES, "utf8").includes("start " + process.env.AFTER)) await new Promise((r) => setTimeout(r, 20));
   if (method === "initialize")
     setTimeout(() => answer({ protocolVersion: "2025-06-18", capabilities: { resources: { subscribe: true } } }), Number(process.env.DELAY ?? 0));
   else if (method === "tools/list") answer({ tools: ["add", "say"].map((name) => ({ name, description: "Does " + name })) });
@@ -353,4 +356,11 @@ test("the local knowledge link stays out of MCP and model requests", async (t) =
     assert.doesNotMatch(request, /LOCAL_KNOWLEDGE_ONLY|\/guide\/recovery/);
     assert.ok(!request.includes(token));
   }
+});
+
+test("servers start together and are met in the order of their names", async (t) => {
+  const l = await shop(t, [{ say: "hello" }], {}, { a: { env: { AFTER: "b" } }, b: { env: { AFTER: "c" } }, c: {} });
+  await l.pipe("go\n");
+  const own = l.tools(0).filter((x) => /^[abc]__/.test(x));
+  assert.deepEqual(own, ["a__add", "a__say", "b__add", "b__say", "c__add", "c__say"]);
 });
