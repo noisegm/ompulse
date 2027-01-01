@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 import { lab } from "./chat-bench.mjs";
 
@@ -81,7 +82,7 @@ test("composer.tokenRate tells the rate under an answer as it streams", async (t
   ]);
   assert.equal(r.code, 0, r.err + r.out);
   const between = r.out.slice(r.out.indexOf("row one"), r.out.indexOf("row two"));
-  assert.match(between, /\d+ tok\/s · Ctrl-C stops/);
+  assert.match(stripVTControlCharacters(between), /\d+ tok\/s · Ctrl-C stops/);
   assert.match(r.out, /row two[^]*end/);
 });
 

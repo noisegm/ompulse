@@ -105,7 +105,7 @@ priv fn tongue_named(word: str) -> Tongue fails { Failed } {
     }
 }
 
-priv fn words_in(v: std.json.Value) -> Vec<str> {
+fn words_in(v: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     for x in parts_of(v) { if x.as_str() is .Some(s) { out.push(s.clone()) } }
     out
@@ -257,6 +257,10 @@ fn ModelSettings.resolve_model(set: ModelSettings, named: str, url: str, known: 
         if next == word { break }
         word = next
     }
+    if bank_place(word, set.section("mnemopi"))? is .Some(p) {
+        let k = place(word, "/", 0) ?? 0
+        return Choice { model: word[k + 1..word.len()].clone(), place: p.clone(), think, more, room, bare }
+    }
     let providers = set.section("providers")
     if start_first_provider(word, url, providers, set.section("modelProviderOrder")) is .Some(first) { word = "$first/$word" }
     let off = scoped_list(set.section("disabledProviders"))
@@ -332,6 +336,8 @@ pub fn Provider.keys(p: Provider, stored: Option<Vec<str>> = .None) -> Vec<str> 
     let ours = on_this_mac(p.url)
     if p.url.is_empty() { fail Failed { why: p.unset() } }
     if !ours && !p.url.starts_with("https://") { fail Failed { why: "${p.url} is not https, so a key and your code would travel in the open" } }
+    let why = p.paused()?
+    if !why.is_empty() { fail Failed { why } }
     let host = host_of(p.url)
     let out: Vec<str> = []
     if p.stream { out.push(""); return out }

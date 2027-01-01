@@ -56,7 +56,8 @@ pub struct Compacting {
     pub mid_turn: bool = true
     pub drop_useless: bool = true
     pub supersede: bool = true
-    /// The methods of an automatic pass, in order: remote, handoff, shake, soft.
+    /// The methods of an automatic pass, in order: remote, handoff, spotlight
+    /// (only with `spotlight.experiment.enabled`), shake, soft.
     pub methods: Vec<str> = []
     /// The methods while a chat waits.
     pub idle_methods: Vec<str> = []

@@ -22,8 +22,12 @@ import test from "node:test";
 const HERE = import.meta.dirname;
 const LIVE = join(homedir(), ".local/share/omp-blood-privacy");
 const SOURCE = process.env.GUARD_SOURCE ?? HERE;
-const OMP = readFileSync(join(homedir(), "bin/omp"), "utf8").match(/omp-[0-9.]+/)[0];
-const skip = process.platform !== "darwin" || !existsSync(join(LIVE, "originals", OMP));
+const launcher = join(homedir(), "bin/omp");
+const OMP =
+  process.platform === "darwin" && existsSync(launcher)
+    ? readFileSync(launcher, "utf8").match(/omp-[0-9.]+/)?.[0]
+    : null;
+const skip = !OMP || !existsSync(join(LIVE, "originals", OMP));
 
 function lab(t) {
   // The agent knows the guard by this folder name. Sockets need a short path.

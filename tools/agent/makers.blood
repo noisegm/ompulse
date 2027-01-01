@@ -315,6 +315,24 @@ priv fn one_or_many(v: std.json.Value) -> Vec<str> {
     out
 }
 
+/// Servers that no longer answer, as omp knows them. `auth.unpausedProviders`
+/// names those the person wants to try anyway.
+priv const PAUSED: [(str, str, str); 2] = [
+    ("inception", "api.inceptionlabs.ai", "Inception shut down the Mercury API after 2026-12-28"),
+    ("yolo-auto", "yolo-auto.com", "Yolo-Auto shut down on 2026-12-18"),
+]
+
+/// Why no key goes to this server, or "". A provider of the same name at
+/// another address is none of them.
+pub fn Provider.paused(p: Provider) -> str needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    for (name, host, why) in PAUSED {
+        if host_of(p.url) != host { continue }
+        for x in words_in(dig(own_part("auth")?, ["unpausedProviders"])) { if maker_named(x) == name { return "" } }
+        return "$why. To use it anyway, put \"$name\" in auth.unpausedProviders"
+    }
+    ""
+}
+
 /// Whether `enabledModels` in the settings leaves this one to be used.
 pub fn model_enabled(patterns: [str], provider: str, model: str) -> bool {
     if patterns.is_empty() { return true }

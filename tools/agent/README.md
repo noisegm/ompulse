@@ -229,10 +229,41 @@ runs are held by the same rules as in any other chat, no stricter ones.
   match. Nothing is kept until you choose: for all projects, for this one
   (`.agent/config.json`), or not at all. Kept rules are in `watch`, below.
 
-`ompulse config set` takes every omp setting, but 26 have no effect here yet:
-the automatic limit resets, `spotlight.experiment.*`, some of `mnemopi.*` and a
-few more. Setting one says so, and so does each start while it is in a file,
-with the setting to use instead where there is one.
+## Using omp settings in Blood
+
+Use `ompulse config set KEY VALUE` or edit your personal config file. These
+settings control what the agent does during a chat.
+
+- **Saved resets.** Under `codexResets` and `claudeResets`, set
+  `autoRedeem5h` and `autoRedeemWeekly` to `yes`, `no` or `unset`. Claude
+  also has `autoRedeemFable`. A `yes` allows the agent to spend a saved reset
+  for that window. With `unset`, it asks you first and skips redemption if
+  nobody can answer. A successful reset lets the blocked turn retry once.
+  Claude Code needs the same account signed in to omp.
+- **Reserves and expiry.** Each provider has `keepCredits` (default 0),
+  `minBlockedMinutes` (60) and `salvageHorizonHours` (12). Interactive chats
+  periodically check for expiring resets after a turn. The same permission
+  choices apply. Set `codexResets.expirySalvage` to `false` to disable this
+  for Codex. Turn on `tui.codexResetFireworks` for a notification when the
+  saved count rises or a weekly limit clears early.
+- **Memory servers.** The Mnemopi bank needs the SQLite CLI with FTS5 at
+  `/usr/bin/sqlite3`. For remote embeddings, set `mnemopi.embeddingApiUrl`,
+  `mnemopi.embeddingModel` and `mnemopi.embeddingApiKey`. An explicit
+  `bank.embed` takes priority. With `mnemopi.llmMode` set to `remote`,
+  `mnemopi.llmBaseUrl` and `mnemopi.llmApiKey` select a separate server
+  for `mnemopi.llmModel`. Use environment variable names for keys. If the
+  variable is absent, the configured string itself is used as the key.
+- **Spotlight.** Enabling `spotlight.experiment.enabled` allows the agent to
+  send tool output and task context to the configured Spotlight server for
+  ranking. It keeps the full output in a file. Use `spotlight.experiment.tools`
+  to select tools (default `["*"]`). The `holdout` fraction keeps the original
+  result. Of the rest, `scoreFree` sets the fraction shortened locally without
+  asking the server. Defaults are 0.05 and 0.15. Include `spotlight` in
+  `compaction.method_order` or `compaction.idle_method_order` to move older
+  results into files toward `compaction.spotlightTargetTokens` (64,000).
+- **Shell and providers.** `shellMinimizer.legacyFilters` keeps verbose pytest
+  results. `auth.unpausedProviders` lets you explicitly allow requests to a
+  retired provider endpoint (`inception` or `yolo-auto`).
 
 ## Read a local knowledge snapshot
 

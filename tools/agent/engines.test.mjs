@@ -45,6 +45,7 @@ for l in sys.stdin:
         for d in ["It ","says ","hello."]: out({"method":"item/agentMessage/delta","params":{**p,"itemId":"a","delta":d}})
         out({"method":"item/completed","params":{**p,"item":{"type":"agentMessage","id":"a","text":"It says hello."}}})
         out({"method":"turn/completed","params":{"threadId":"t-9","turn":{"id":"u","status":"completed"}}})
+    elif "id" in m and m.get("method"): out({"id":m["id"],"error":{"code":-32601,"message":"unknown method"}})
 `;
 const OMP = `#!/usr/bin/env python3
 import json,os,sys

@@ -3,7 +3,9 @@ namespace agent
 // An example call for each tool, shown by `render-system --tool-prompts`. The
 // model is not sent them.
 
-priv const START_EXAMPLES: [(str, str); 30] = [
+priv const START_EXAMPLES: [(str, str); 32] = [
+    ("experience", r#"{"action":"list"}"#),
+    ("repair", r#"{"path":"src/main.rs"}"#),
     ("bash", r#"{"command":"npm test","timeout_seconds":120}"#),
     ("read", r#"{"path":"src/main.rs","from":40,"lines":60}"#),
     ("edit", r#"{"input":"[src/main.rs#1a2b]\nPUT 4.=4:\n+    println!(\"hello\");"}"#),

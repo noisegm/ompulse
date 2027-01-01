@@ -1,0 +1,284 @@
+namespace agent
+
+// omp's Spotlight experiment (`spotlight.experiment`): a long result of a tool
+// is cut to the lines that matter for what was asked, before the model sees it.
+// Stencil Spotlight ranks the lines; without an answer from it the two ends and
+// the lines that tell of trouble count most. All of the result stays in a file
+// that the last line names. Off unless `enabled`, since the lines leave this Mac.
+
+// omp's sizes, in bytes: what stays whole, and what a longer one is cut to.
+priv const LIT_READ: u64 = 3_000
+priv const LIT_DOC: u64 = 6_000
+priv const LIT_SEARCH: u64 = 2_600
+priv const LIT_SEARCH_TO: u64 = 2_000
+priv const LIT_OTHER: u64 = 3_900
+priv const LIT_TO: u64 = 3_000
+priv const LIT_MADE: u64 = 12_000
+// A line over the first is shown with the second.
+priv const LIT_LINE: u64 = 400
+priv const LIT_LINE_TO: u64 = 280
+// A word of the intent in more lines than this tells nothing.
+priv const LIT_RARE: u64 = 6
+priv const LIT_MARK: u64 = 36
+
+priv const LIT_SEARCHES: [str; 6] = ["code_grep", "code_search", "glob", "find", "ast_grep", "recall"]
+priv const LIT_MAKERS: [str; 7] = ["edit", "edit_lines", "write", "apply_patch", "ast_edit", "task", "crew"]
+priv const LIT_ORDERS: [str; 5] = ["agents.md", "claude.md", "gemini.md", "skill.md", "contributing.md"]
+priv const LIT_PROGRAMS: [str; 8] = ["python", "node", "bun", "perl", "ruby", "rscript", "julia", "deno"]
+priv const LIT_TROUBLE: [str; 9] = ["error", "fail", "panic", "exception", "traceback", "warning", "@@ ", "+++ ", "--- "]
+
+pub fn lit_on(root: str) -> bool needs { std.sys.Fs, std.sys.Env } { knob_on(root, "spotlight", "experiment.enabled", false) }
+
+/// Whether the experiment takes this tool: `["*"]`, or names, ours or omp's.
+pub fn lit_takes(tools: [str], name: str) -> bool {
+    for t in tools { if t == "*" || t == name || t == "grep" && name == "code_grep" { return true } }
+    false
+}
+
+/// From which size a result is cut, and to what; none for one that stays whole.
+pub fn lit_sizes(name: str, input: str, scratch: str) -> Option<(u64, u64)> {
+    let v = std.json.Value.parse(input) ?? std.json.Value.Null
+    if name == "read" {
+        let path = text_at(v, "path")
+        // Our own copies are read because something was cut.
+        if path.ends_with(":raw") || path.contains(scratch) || path.starts_with("local://") || path.starts_with("skill://") || path.starts_with("rule://") || path.starts_with("agent://") { return .None }
+        let low = std.text.lower(std.text.split(path, ":")[0])
+        for n in LIT_ORDERS { if low == n || low.ends_with("/$n") { return .None } }
+        return .Some(if low.ends_with(".md") || low.ends_with(".mdx") { (LIT_DOC, LIT_DOC) } else { (LIT_READ, LIT_TO) })
+    }
+    if one_of(LIT_MAKERS, name) { return .Some((LIT_MADE, LIT_MADE)) }
+    if one_of(LIT_SEARCHES, name) { return .Some((LIT_SEARCH, LIT_SEARCH_TO)) }
+    if name == "eval" { return .Some((LIT_OTHER * 2, LIT_TO * 2)) }
+    if name == "bash" {
+        let command = text_at(v, "command")
+        if command.contains(scratch) { return .None }
+        let searches = true
+        for c in flat_commands(command, true) {
+            let program = std.text.lower(program_of(c).0)
+            for p in LIT_PROGRAMS { if program.starts_with(p) { return .Some((LIT_OTHER * 2, LIT_TO * 2)) } }
+            if !one_of(["grep", "egrep", "fgrep", "rg", "ag", "fd", "find", "cd"], program) { searches = false }
+        }
+        if searches { return .Some((LIT_SEARCH, LIT_SEARCH_TO)) }
+    }
+    .Some((LIT_OTHER, LIT_TO))
+}
+
+/// The ranks where nobody gave any: the ends, and the lines of trouble.
+pub fn lit_plain(lines: [str]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in 0..lines.len() {
+        let rank = 1.0 / (2.0 + std.num.min(k, lines.len() - 1 - k).to_f64())
+        let low = std.text.lower(lines[k])
+        for w in LIT_TROUBLE { if low.contains(w) { rank += 0.5; break } }
+        out.push(rank)
+    }
+    out
+}
+
+/// Which lines stay: the first three, the last four, those with a rare word of
+/// the intent, and then the best for their length with their neighbours, until
+/// `most` bytes are taken. A gap that is no longer than its mark is closed.
+pub fn lit_kept(lines: [str], ranks: [f64], words: [str], most: u64) -> Vec<bool> {
+    let n = lines.len()
+    let size = [std.num.min(l.len(), LIT_LINE_TO) + 1 for l in lines]
+    let kept: Vec<bool> = [k < 3 || k + 4 >= n for k in 0..n]
+    for w in words {
+        let has: Vec<u64> = []
+        for k in 0..n { if has.len() <= LIT_RARE && std.text.lower(lines[k]).contains(w) { has.push(k) } }
+        if has.len() <= LIT_RARE { for k in has { kept[k] = true } }
+    }
+    let used: u64 = 0
+    for k in 0..n { if kept[k] { used += size[k] } }
+    let order: Vec<(u64, u64)> = []
+    for k in 0..n { order.push(((ranks[k] / std.f64.sqrt(std.f64.sqrt(size[k].to_f64())) * 1_000_000_000.0).to_u64(), k)) }
+    std.Vec.sort_by(mut order) { x, y => if x.0 == y.0 { x.1.cmp(y.1) } else { y.0.cmp(x.0) } }
+    for (_, k) in order {
+        if kept[k] || used + size[k] + LIT_MARK > most { continue }
+        kept[k] = true
+        used += size[k] + LIT_MARK
+        for near in [if k > 0 { k - 1 } else { k }, std.num.min(k + 1, n - 1)] { if !kept[near] && used + size[near] <= most { kept[near] = true; used += size[near] } }
+    }
+    let k: u64 = 0
+    while k < n {
+        if kept[k] { k += 1; continue }
+        let (end, gone) = (k, 0u64)
+        while end < n && !kept[end] { gone += size[end]; end += 1 }
+        if gone <= LIT_MARK { for i in k..end { kept[i] = true } }
+        k = end
+    }
+    kept
+}
+
+/// What stays, with a mark for each gap, and the lines that are hidden.
+pub fn lit_drawn(lines: [str], kept: [bool]) -> (str, Vec<str>) {
+    let out: Vec<str> = []
+    let gone: Vec<str> = []
+    let k: u64 = 0
+    while k < lines.len() {
+        if kept[k] { out.push(if lines[k].len() > LIT_LINE { narrow(lines[k], LIT_LINE_TO) } else { lines[k].clone() }); k += 1; continue }
+        let from = k + 1
+        while k < lines.len() && !kept[k] { gone.push(std.text.trim(lines[k])); k += 1 }
+        out.push("… [$from-$k]")
+    }
+    (std.text.join(out, "\n"), gone)
+}
+
+/// A share from 0 to 1 that nobody could know before.
+priv fn lit_coin(what: str) -> f64 needs { std.sys.Clock } {
+    let h = std.crypto.sha256(std.bytes.of_str("${std.sys.Clock.wall().ns} $what"))
+    (h[0].to_u64() * 65_536 + h[1].to_u64() * 256 + h[2].to_u64()).to_f64() / 16_777_216.0
+}
+
+priv fn lit_share(root: str, key: str, usual: f64) -> f64 needs { std.sys.Fs, std.sys.Env } { std.num.clamp(knob_number(root, "spotlight", "experiment.$key", usual), 0.0, 1.0) }
+
+/// How long Spotlight may take (`spotlight.timeoutMs`), in whole seconds.
+pub fn lit_seconds(set: Settings) -> u64 { ((std.num.clamp(set.number(-1.0, "spotlight", "timeoutMs", 5_000.0), 1_000.0, 120_000.0) + 999.0) / 1_000.0).to_u64() }
+
+/// The result as the model gets it. Whatever goes wrong here, the result itself
+/// is given.
+pub fn Shop.shaped(s: Shop, id: str, name: str, input: str, text: str, why: str) -> str needs { Machine } {
+    if text.starts_with(PICTURE) || !lit_on(s.root) { return text.clone() }
+    s.lit(id, name, input, text, why) ?? text.clone()
+}
+
+priv fn Shop.lit(s: Shop, id: str, name: str, input: str, text: str, why: str) -> str needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let named: Vec<str> = []
+    match set.part("spotlight", "experiment.tools") { .Some(v) => { for x in parts_of(v) { named.push(x.as_str() ?? "") } }, .None => named.push("*") }
+    let (over, most) = lit_sizes(name, input, s.scratch) ?? return text.clone()
+    if !lit_takes(named, name) || text.len() <= over { return text.clone() }
+    let lines: Vec<str> = [l.clone() for l in std.text.split(text, "\n")]
+    let hidden_at = std.path.join(s.desk(), "spotlight-hidden")
+    let before = std.text.lines(file_text(hidden_at) ?? "")
+    if lit_asked_again(lines, before) { return text.clone() }
+
+    // At most one of the two: a plain result to compare with, or ranks of ours.
+    let held = lit_coin("holdout $id") < lit_share(s.root, "holdout", 0.05)
+    let free = !held && lit_coin("free $id") < lit_share(s.root, "scoreFree", 0.15)
+    let began = std.sys.Clock.wall().ns
+    let (ranks, cause) = if free { (lit_plain(lines), "scoreFree") } else {
+        match (try s.lit_ranks(set, name, input, lines, why)) { .Ok(r) => (r, ""), .Err(e) => (lit_plain(lines), e.why) }
+    }
+    let ms = (std.sys.Clock.wall().ns - began) / 1_000_000
+    let (shown, gone) = lit_drawn(lines, lit_kept(lines, ranks, telling(why), most))
+    let path = std.path.join(s.scratch, "output-${std.sys.Clock.wall().ns}.txt")
+    let cut = "$shown\n[cut: $path]"
+    // Less than that is not worth a second look at the copy; four bytes are a token.
+    let least: u64 = if name == "read" { 1_000 } else { 400 }
+    if cut.len() + least > text.len() { return text.clone() }
+    if !held {
+        try { std.sys.Fs.write_atomic(path, text)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $path: ${kind.message()}" } }
+        let all: Vec<str> = [l.clone() for l in before]
+        for g in gone { if g.len() >= 24 { all.push(g.clone()) } }
+        put_desk(s.desk(), "spotlight-hidden", std.text.join([x.clone() for x in all[all.len() - std.num.min(all.len(), 4_000)..all.len()]], "\n"))
+    }
+    let log = std.path.join(s.desk(), "spotlight.jsonl")
+    if !(std.sys.Fs.exists(log) ?? false) {
+        append(log, "{\"type\":\"spotlight:session\",\"at\":${began / 1_000_000},\"holdout\":${lit_share(s.root, "holdout", 0.05)},\"scoreFree\":${lit_share(s.root, "scoreFree", 0.15)},\"tools\":${std.json.encode(named)}}\n")?
+    }
+    append(log, "{\"type\":\"spotlight:shape\",\"at\":${began / 1_000_000},\"id\":${std.json.encode(id)},\"tool\":${std.json.encode(name)},\"arm\":\"${if held { "holdout" } else if free { "scoreFree" } else { "scored" }}\",\"ranked\":\"${if cause.is_empty() { "spotlight" } else { "ends" }}\",\"cause\":${std.json.encode(one_line(cause, 200))},\"ms\":$ms,\"bytes\":${text.len()},\"cut\":${cut.len()},\"lines\":${lines.len()},\"hidden\":${gone.len()}}\n")?
+    if held { text.clone() } else { cut }
+}
+
+/// Whether the model came back for what was hidden: three lines or more of it,
+/// and a fifth of all. Then it gets the whole.
+pub fn lit_asked_again(lines: [str], before: [str]) -> bool {
+    if before.is_empty() { return false }
+    let had: std.Map<str, bool> = std.Map.new()
+    for b in before { had.insert(b.clone(), true) }
+    let (long, again) = (0u64, 0u64)
+    for l in lines {
+        let t = std.text.trim(l)
+        if t.len() < 24 { continue }
+        long += 1
+        if (try had.get(t)) is .Ok(_) { again += 1 }
+    }
+    again >= 3 && again * 5 >= long
+}
+
+/// What Spotlight says of each line.
+priv fn Shop.lit_ranks(s: Shop, set: Settings, name: str, input: str, lines: [str], why: str) -> Vec<f64> needs { Machine } fails { Failed } {
+    let probe = if why.is_empty() { "The most important line in this output is: `" } else { "To get $why, the key line is: `" }
+    let task = hidden(veil_of(s.root).hide(clip(desk_file(s.desk(), "asking"), 900)))
+    let state = "{\"task\":${std.json.encode(task)},\"intent\":${std.json.encode(why)}}"
+    let reply = spot_answer(set, state, "$name ${one_line(input, 300)}", lines, [("line", probe)], lit_seconds(set))?
+    spot_scores(reply, "line", lines.len())?
+}
+
+// The method `spotlight` of `compaction`: the old results that matter least for
+// what comes next go into files first, and no more than it takes.
+
+/// An old result in a few words, for Spotlight: how it begins, its first line
+/// of trouble and how it ends.
+priv fn lit_brief(name: str, args: str, text: str) -> str {
+    let lines: Vec<str> = []
+    for l in std.text.lines(text) { let t = one_line(l, 400); if !t.is_empty() { lines.push(t) } }
+    if lines.is_empty() { return "[$name]" }
+    let begins: str = ""
+    for l in lines { if begins.len() > 880 { break }; begins.push("${if begins.is_empty() { "" } else { " | " }}$l") }
+    let trouble: str = ""
+    for l in lines { let low = std.text.lower(l); for w in LIT_TROUBLE { if trouble.is_empty() && low.contains(w) { trouble = l.clone() } } }
+    "[$name ${one_line(args, 120)}] ${clip(begins, 880)}${if trouble.is_empty() || begins.contains(trouble) { "" } else { " // $trouble" }} // ${lines[lines.len() - 1]}"
+}
+
+/// Moves old results into files until the talk is at
+/// `compaction.spotlightTargetTokens`. Whether it moved any.
+pub fn Mind.spot_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let set = settings(s.root, "")?
+    let goal = set.number(-1.0, "compaction", "spotlightTargetTokens", 64_000.0).to_u64()
+    let used = m.used()
+    if used <= goal { return false }
+    // The newest stays as it was.
+    let old = messages.len()
+    let after: u64 = 0
+    while old > 0 && after <= m.how.room.keep * 4 { old -= 1; after += messages[old].len() }
+    let calls = calls_in(messages)
+    let at: Vec<u64> = []
+    let briefs: Vec<str> = []
+    let (first, last, said) = ("", "", "")
+    for k in 0..messages.len() {
+        if messages[k].starts_with("{\"role\":\"user\"") {
+            let words = text_at(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, "content")
+            if first.is_empty() { first = words.clone() }
+            if !words.is_empty() { last = words }
+        } else if messages[k].starts_with("{\"role\":\"assistant\"") {
+            let words = text_at(std.json.Value.parse(messages[k]) ?? std.json.Value.Null, "content")
+            if !words.is_empty() { said = words }
+        } else if k < old && messages[k].len() > 1_000 && messages[k].starts_with("{\"role\":\"tool\"") {
+            let (id, text) = answered(messages[k])
+            let (name, args) = ("tool", "")
+            for c in calls { if c.id == id && c.at < k { name = c.name.clone(); args = c.args.clone() } }
+            at.push(k)
+            briefs.push(lit_brief(name, args, text))
+        }
+    }
+    if at.is_empty() { return false }
+    let state = "{\"task\":${std.json.encode(clip(first, 900))},\"said\":${std.json.encode(clip(said, 1_500))},\"intent\":${std.json.encode(clip(last, 1_500))}}"
+    let probes = [("followup", "To handle the user's followup (${one_line(last, 300)}), the most needed earlier context is: `"), ("state", "To continue this session without re-reading files or redoing work, the active working state (modified files, unresolved failures, decisions, metrics, or open lists) is: `")]
+    let asked: Result<std.json.Value, Failed> = try spot_answer(set, state, "session", briefs, probes, lit_seconds(set))
+    let worth: Vec<f64> = []
+    let by = "what comes next"
+    match asked {
+        .Ok(reply) => {
+            let (next, now) = (spot_scores(reply, "followup", at.len())?, spot_scores(reply, "state", at.len())?)
+            for k in 0..at.len() { worth.push(std.num.max(next[k], now[k] * 0.72)) }
+        },
+        // Without an answer the oldest go first.
+        .Err(_) => { by = "age"; worth = [0.0 for _ in at] },
+    }
+    let order: Vec<(i64, u64)> = []
+    for k in 0..at.len() { order.push((((worth[k] * 0.82 + 0.18 * (k + 1).to_f64() / at.len().to_f64()) * 1_000_000.0).to_i64(), at[k])) }
+    std.Vec.sort_by(mut order) { x, y => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    let (freed, count, from) = (0u64, 0u64, messages.len())
+    for (_, k) in order {
+        if used - std.num.min(freed / 4, used) <= goal { break }
+        let saved = shake_one(mut messages, k, s.scratch)
+        if saved > 0 { freed += saved; count += 1; from = std.num.min(from, k) }
+    }
+    if freed == 0 { return false }
+    unsign(mut messages, from)
+    v.say("${DIM}moved $count old result${if count == 1 { "" } else { "s" }} into files to save room, chosen by $by$OFF\n")?
+    m.save_talk(messages)?
+    m.note_used(used - std.num.min(freed / 4, used))
+    true
+}

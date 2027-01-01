@@ -1,0 +1,107 @@
+namespace agent
+
+priv fn tested_json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// A Codex account at second 1000000 with the given use, two hours and two days
+/// before its limits begin anew.
+priv fn tested_codex(five: f64, weekly: f64, saved: u64, ends: i64) -> ResetAccount {
+    resets_of_codex(tested_json("{\"accountId\":\"a\",\"rateLimits\":{\"planType\":\"pro\",\"primary\":{\"usedPercent\":$five,\"resetsAt\":1007200,\"windowDurationMins\":300},\"secondary\":{\"usedPercent\":$weekly,\"resetsAt\":1172800,\"windowDurationMins\":10080}},\"rateLimitResetCredits\":{\"availableCount\":$saved,\"credits\":[{\"id\":\"late\",\"status\":\"available\",\"expiresAt\":${ends + 500}},{\"id\":\"gone\",\"status\":\"redeemed\",\"expiresAt\":1000001},{\"id\":\"soon\",\"status\":\"available\",\"expiresAt\":$ends}]}}"))[0].clone()
+}
+
+priv fn tested_block(a: ResetAccount, r: ResetRules, s: ResetState = ResetState {}) -> str {
+    let told: Vec<str> = []
+    match reset_for_block([a.clone()], r, s, 1_000_000, mut told) { .Some(x) => "${x.window} ${x.agreed} ${x.grant.id} ${x.wait}", .None => if told.is_empty() { "" } else { "told" } }
+}
+
+test "a saved Codex reset is for a used up limit that is long in coming back" {
+    let ask = reset_rules("codex", .Null)
+    assert tested_block(tested_codex(40.0, 100.0, 2, 1_900_000), ask) == "weekly false soon 172800"
+    assert tested_block(tested_codex(100.0, 40.0, 2, 1_900_000), ask) == "5h false soon 7200"
+    // Nothing used up, nothing saved, or not long enough.
+    assert tested_block(tested_codex(99.0, 99.0, 2, 1_900_000), ask).is_empty()
+    assert tested_block(tested_codex(40.0, 100.0, 0, 1_900_000), ask).is_empty()
+    assert tested_block(tested_codex(100.0, 40.0, 2, 1_900_000), reset_rules("codex", tested_json(r#"{"minBlockedMinutes":121}"#))).is_empty()
+    // The key of the window in the way decides; weekly goes before 5-hour.
+    let weekly = reset_rules("codex", tested_json(r#"{"autoRedeem5h":"no","autoRedeemWeekly":"yes"}"#))
+    assert tested_block(tested_codex(100.0, 40.0, 2, 1_900_000), weekly).is_empty()
+    assert tested_block(tested_codex(100.0, 100.0, 2, 1_900_000), weekly) == "weekly true soon 172800"
+    let kept = reset_rules("codex", tested_json(r#"{"keepCredits":2}"#))
+    assert tested_block(tested_codex(40.0, 100.0, 2, 1_900_000), kept).is_empty()
+    assert tested_block(tested_codex(40.0, 100.0, 3, 1_900_000), kept) == "weekly false soon 172800"
+}
+
+test "one saved reset is tried once, and no two within a minute" {
+    let (a, told): (ResetAccount, Vec<str>) = (tested_codex(40.0, 100.0, 2, 1_900_000), [])
+    let step = reset_for_block([a.clone()], reset_rules("codex", .Null), ResetState {}, 1_000_000, mut told) ?? ResetStep { account: a.clone(), grant: ResetGrant { id: "" }, window: "", agreed: false, key: "", blocked: [], wait: 0 }
+    assert !step.key.is_empty()
+    let rules = reset_rules("codex", .Null)
+    assert tested_block(a, rules, ResetState { tried: [ResetTried { key: step.key.clone(), account: "codex|a", at: 1 }] }).is_empty()
+    assert tested_block(a, rules, ResetState { tried: [ResetTried { key: step.key.clone(), account: "codex|a", at: 1, again: 1_000_001 }] }).is_empty()
+    assert !tested_block(a, rules, ResetState { tried: [ResetTried { key: step.key.clone(), account: "codex|a", at: 1, again: 999_999 }] }).is_empty()
+    assert tested_block(a, rules, ResetState { tried: [ResetTried { key: "other", account: "codex|a", at: 999_990 }] }).is_empty()
+}
+
+priv fn tested_expiring(a: ResetAccount, rules: str) -> str {
+    let all = resets_expiring([a.clone()], reset_rules(a.maker, tested_json(rules)), ResetState {}, 1_000_000)
+    if all.is_empty() { "" } else { "${all[0].window} ${all[0].agreed} ${all[0].wait}" }
+}
+
+test "a reset about to expire is spent when it gives something back" {
+    assert tested_expiring(tested_codex(10.0, 60.0, 1, 1_036_000), "{}") == "weekly false 36000"
+    assert tested_expiring(tested_codex(10.0, 60.0, 1, 1_036_000), r#"{"salvageHorizonHours":9}"#).is_empty()
+    assert tested_expiring(tested_codex(10.0, 60.0, 1, 1_036_000), r#"{"expirySalvage":false}"#).is_empty()
+    assert tested_expiring(tested_codex(10.0, 20.0, 1, 1_036_000), "{}").is_empty()
+    assert tested_expiring(tested_codex(10.0, 60.0, 1, 1_036_000), r#"{"autoRedeemWeekly":"no"}"#).is_empty()
+    // In its last minutes it is tried however little is used.
+    assert tested_expiring(tested_codex(0.0, 0.0, 1, 1_000_200), r#"{"salvageHorizonHours":0,"autoRedeemWeekly":"yes"}"#) == "weekly true 200"
+}
+
+/// The accounts omp would hold for Claude with this grant next and these beside.
+priv fn tested_claude(next: str, others: str, limits: str, saved: u64 = 2) -> ResetAccount {
+    let stores = tested_json("{\"accounts\":[{\"provider\":\"anthropic\",\"credentialId\":7,\"email\":\"e\",\"orgId\":\"o\",\"availableCount\":$saved,\"redeemableCount\":$saved,\"nextCreditId\":\"n\",\"credits\":[$next$others]}]}")
+    let usage = tested_json("{\"reports\":[{\"provider\":\"anthropic\",\"fetchedAt\":999990000,\"metadata\":{\"email\":\"e\",\"orgId\":\"o\"},\"limits\":[$limits]}]}")
+    let all = resets_of_omp("claude", stores, usage, "claude-fable-5", 1_000_000)
+    if all.is_empty() { ResetAccount { maker: "claude", key: "none", label: "" } } else { all[0].clone() }
+}
+
+priv fn tested_limit(id: str, used: f64, at: i64) -> str { "{\"id\":\"$id\",\"window\":{\"resetsAt\":${at * 1_000}},\"amount\":{\"usedFraction\":$used}}" }
+priv fn tested_grant(id: str, clears: str, program: str = "cedar_ember", more: str = "") -> str { "{\"id\":\"$id\",\"program\":\"$program\",\"status\":\"available\",\"remainingCount\":1,\"usable\":true,\"clears\":[$clears],\"expiresAt\":\"1970-01-12T23:46:40Z\"$more}" }
+
+test "a saved Claude reset must clear all that is in the way, and no more than it must" {
+    let rules = reset_rules("claude", .Null)
+    let limits = "${tested_limit("anthropic:5h", 1.0, 1_007_200)},${tested_limit("anthropic:7d", 0.5, 1_172_800)},${tested_limit("anthropic:7d:fable", 0.5, 1_172_800)}"
+    let all = "\"anthropic:5h\",\"anthropic:7d\",\"anthropic:7d:fable\""
+    assert tested_block(tested_claude(tested_grant("n", "\"anthropic:5h\""), "", limits), rules) == "5h false n 7200"
+    assert tested_block(tested_claude(tested_grant("n", "\"anthropic:5h\"", "juniper_tide"), "", limits), rules) == "5h false n 7200"
+    assert tested_block(tested_claude(tested_grant("n", "\"anthropic:5h\"", "another"), "", limits), rules).is_empty()
+    assert tested_block(tested_claude(tested_grant("n", "\"anthropic:7d\""), "", limits), rules).is_empty()
+    assert tested_block(tested_claude(tested_grant("n", all), "", limits), rules) == "5h false n 7200"
+    // A narrower one is saved too: the person chooses.
+    assert tested_block(tested_claude(tested_grant("n", all), ",${tested_grant("m", "\"anthropic:5h\"")}", limits), rules) == "told"
+    // What the server calls blocked counts too.
+    assert tested_block(tested_claude(tested_grant("n", "\"anthropic:5h\"", "cedar_ember", ",\"blocking\":[\"anthropic:7d\"]"), "", limits), rules).is_empty()
+}
+
+test "Fable's own resets have their own key" {
+    let limits = "${tested_limit("anthropic:5h", 0.2, 1_007_200)},${tested_limit("anthropic:7d:fable", 1.0, 1_172_800)}"
+    let fable = tested_claude(tested_grant("n", "\"anthropic:7d:fable\""), "", limits)
+    assert tested_block(fable, reset_rules("claude", tested_json(r#"{"autoRedeemFable":"yes","autoRedeemWeekly":"no"}"#))) == "fable true n 172800"
+    assert tested_block(fable, reset_rules("claude", tested_json(r#"{"autoRedeemFable":"no","autoRedeemWeekly":"yes"}"#))).is_empty()
+    // omp's report is too old, or of someone else: nothing is known.
+    assert resets_of_omp("claude", tested_json(r#"{"accounts":[{"provider":"anthropic","credentialId":7,"email":"e","availableCount":1}]}"#), tested_json(r#"{"reports":[{"provider":"anthropic","fetchedAt":1,"metadata":{"email":"e"},"limits":[{"id":"anthropic:5h"}]}]}"#), "", 1_000_000).is_empty()
+}
+
+priv fn tested_news(saved: i64, used: f64, next: i64, now: i64) -> str {
+    let was = ResetSeen { account: "a", plan: "pro", saved: 1, used: 0.8, next: 2_000 }
+    match reset_news(was, ResetSeen { account: "a", plan: "pro", saved, used, next }, now) { .Some(x) => x.1.clone(), .None => "" }
+}
+
+test "the fireworks are for resets nobody spent" {
+    assert tested_news(2, 0.8, 2_000, 1_000) == "New reset banked · 2 available"
+    assert tested_news(4, 0.0, 9_000, 1_000) == "3 resets banked · 4 available"
+    assert tested_news(1, 0.0, 9_000, 1_000) == "Weekly usage cleared early"
+    assert tested_news(0, 0.0, 9_000, 1_000).is_empty()
+    assert tested_news(1, 0.0, 9_000, 2_000).is_empty()
+    assert tested_news(1, 0.0, 2_000, 1_000).is_empty()
+    assert tested_news(1, 0.9, 9_000, 1_000).is_empty()
+}

@@ -161,6 +161,8 @@ pub fn Shop.minimal(s: Shop, command: str, text: str) -> str needs { Machine } f
     let except: Vec<str> = []
     if knob(s.root, "shellMinimizer", "only") is .Some(v) { for x in parts_of(v) { only.push(x.as_str() ?? "") } }
     if knob(s.root, "shellMinimizer", "except") is .Some(v) { for x in parts_of(v) { except.push(x.as_str() ?? "") } }
+    // omp's older filters leave what Python's tools print as it is.
+    if knob_on(s.root, "shellMinimizer", "legacyFilters", false) { except.push("pytest") }
     let short: str = match s.outlined(command, text, only, except) {
         .Some(outline) => outline,
         .None => match own_filtered(command, text) {

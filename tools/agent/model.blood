@@ -395,7 +395,7 @@ priv fn Mind.local_with(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, s
             let text: str = "Failed: the arguments are not JSON"
             if sound is .Ok(_) {
                 let went = try s.act(id, c.function.name, c.function.arguments, mut far)
-                text = match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }
+                text = s.shaped(id, c.function.name, c.function.arguments, match went { .Ok(t) => t.clone(), .Err(e) => "Failed: ${e.why}" }, "")
             }
             if !m.sees { text = s.described(text) }
             answers.push(tool_message(id, text, m.sees, mut pictures))

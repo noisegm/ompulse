@@ -1,0 +1,41 @@
+namespace agent
+
+test "a long result keeps its ends, its best lines and the rare words of the intent" {
+    let lines: Vec<str> = ["this is line number $k of a long and dull output" for k in 0..200]
+    lines[120] = "the port is 8443 and nothing else matters here"
+    lines[60] = "zebra is a rare word"
+    let ranks: Vec<f64> = [if k == 120 { 1.0 } else { 0.01 } for k in 0..200]
+    let kept = lit_kept(lines, ranks, ["zebra", "output"], 2_000)
+    for k in [0u64, 1, 2, 60, 119, 120, 121, 196, 197, 198, 199] { assert kept[k] }
+    let (shown, gone) = lit_drawn(lines, kept)
+    assert shown.len() < 2_600 && shown.contains("… [") && shown.contains("8443")
+    let stay: u64 = 0
+    for x in kept { if x { stay += 1 } }
+    assert stay + gone.len() == 200
+    // Whoever reads what was hidden gets it whole.
+    assert lit_asked_again(gone[0..5], gone)
+    assert !lit_asked_again(["something else that is long enough"], gone)
+}
+
+test "without ranks trouble counts, and a mark is never longer than its gap" {
+    let lines: Vec<str> = ["ok line $k" for k in 0..50]
+    lines[25] = "Error: it broke"
+    let ranks = lit_plain(lines)
+    for k in 5..45 { if k != 25 { assert ranks[25] > ranks[k] } }
+    let kept = lit_kept(["a", "b", "c", "x", "d", "e", "f", "g"], [0.0 for _ in 0..8], [], 0)
+    assert kept[3]
+}
+
+priv fn tested_size(name: str, input: str) -> str { match lit_sizes(name, input, "/s/scratch") { .Some(x) => "${x.0} ${x.1}", .None => "whole" } }
+
+test "what the experiment leaves whole" {
+    assert tested_size("read", r#"{"path":"a.rs"}"#) == "3000 3000"
+    assert tested_size("read", r#"{"path":"docs/a.md"}"#) == "6000 6000"
+    for p in ["a.rs:raw", "AGENTS.md", "x/skill.md", "/s/scratch/output-1.txt:3-9", "local://output-1.txt"] { assert tested_size("read", "{\"path\":${std.json.encode(p)}}") == "whole" }
+    assert tested_size("code_grep", "{}") == "2600 2000"
+    assert tested_size("bash", r#"{"command":"rg x"}"#) == "2600 2000"
+    assert tested_size("bash", r#"{"command":"python3 a.py"}"#) == "7800 6000"
+    assert tested_size("bash", r#"{"command":"make"}"#) == "3900 3000"
+    assert tested_size("edit", "{}") == "12000 12000"
+    assert lit_takes(["*"], "read") && lit_takes(["grep"], "code_grep") && !lit_takes(["read"], "bash")
+}

@@ -203,6 +203,14 @@ priv fn find_best(all: Vec<Passage>, terms: [str], most: u64) -> Vec<Passage> {
     kept
 }
 
+/// In the Spotlight experiment it ranks the names in the place of the judge,
+/// which has them when Spotlight does not answer.
+priv fn Shop.find_lit(s: Shop, query: str, names: [str]) -> Vec<f64> needs { Machine } fails { Failed } {
+    let set = settings(s.root, "")?
+    let state = "{\"task\":${std.json.encode("Find the source files in this repository that implement the following.\n\n$query")},\"intent\":${std.json.encode(query)}}"
+    spot_scores(spot_answer(set, state, "find", names, [("line", "The source file that implements this is `")], lit_seconds(set))?, "line", names.len())?
+}
+
 /// Stage one and two: the files by their words, then by their names.
 priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bool, terms: [str], mut asked: FindAsked) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
     let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, "file", hidden, true)? if !find_passes_over(p)]
@@ -230,6 +238,11 @@ priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bo
     std.Vec.sort_by(mut files) { x, y => (y.score * 1_000_000.0).to_i64().cmp((x.score * 1_000_000.0).to_i64()) }
     let top: Vec<Ranked> = []
     for k in 0..std.num.min(files.len(), FIND_NAMES) { top.push(files[k].clone()) }
+    if lit_on(s.root) && (try s.find_lit(query, [x.path.clone() for x in top])) is .Ok(ranks) {
+        for k in 0..top.len() { top[k].name = ranks[k] }
+        asked.requests += 1
+        return (top, listed)
+    }
     let groups: Vec<Vec<str>> = []
     for k in 0..top.len() {
         if k % FIND_NAME_BATCH == 0 { groups.push([]) }

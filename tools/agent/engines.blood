@@ -53,7 +53,7 @@ priv fn Mind.codex_whole(m: Mind, s: Shop, prompt: str, talk: str, mut v: View) 
     got
 }
 
-priv fn tell_line(mut child: std.sys.IoChild, line: str) fails { Failed } {
+pub fn tell_line(mut child: std.sys.IoChild, line: str) fails { Failed } {
     try { child.write_all(std.bytes.of_str("$line\n"))? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "codex ended: ${kind.message()}" } }
 }
 

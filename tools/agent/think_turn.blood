@@ -64,6 +64,8 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
             m.save_talk(messages)?
             m.note_used(used - std.num.min(freed, used))
             if m.used() <= m.room { return true }
+        } else if method == "spotlight" && lit_on(s.root) {
+            if m.spot_room(s, mut messages, mut v)? && m.used() <= m.room { return true }
         } else if method == "snapcompact" && m.sees {
             let got = try m.draw_archive(m.how.room.keep * 4, mut messages, mut v)
             match got {
@@ -95,6 +97,9 @@ pub fn Mind.make_room(m: Mind, s: Shop, mut messages: Vec<str>, mut v: View) -> 
 /// Makes room while the chat waits (compaction.idle_method_order).
 pub fn Talk.idle_room(mut t: Talk, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     for method in t.mind.how.room.idle_methods {
+        if method == "spotlight" && t.kept.engine is .Local && lit_on(t.shop.root) {
+            if t.mind.spot_room(t.shop, mut t.messages, mut v)? { return }
+        }
         if method == "shake" && t.kept.engine is .Local {
             if shake(mut t.messages, t.mind.how.room.keep * 4, t.shop.scratch) == 0 { continue }
             v.say("${DIM}moved old results into files to save room$OFF\n")?
