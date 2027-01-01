@@ -1,6 +1,6 @@
 // `tui.screen: fullscreen`, driven as a person would through a real terminal.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -80,7 +80,7 @@ test("killed, a chat still gives the terminal back", async (t) => {
     "[]",
     "/bin/sh",
     "-c",
-    '"$0" "$@"; sleep 2',
+    '"$0" "$@" </dev/tty & chat=$!; sleep 3; kill -KILL "$chat" || exit 1; wait "$chat"; sleep 2',
     BIN,
     "chat",
     l.src,
@@ -93,10 +93,8 @@ test("killed, a chat still gives the terminal back", async (t) => {
   t.after(() => child.kill());
   let out = "";
   child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
-  const closed = once(child, "close");
-  await new Promise((done) => setTimeout(done, 3000));
-  execFileSync("pkill", ["-9", "-f", `^[^ ]*agent chat ${l.src}`]);
-  await closed;
+  const [code] = await once(child, "close");
+  assert.equal(code, 0, out);
   const left = after(out, ESC + "[?1049h");
   assert.match(left, /\x1b\[\?2004l\x1b\[\?1049l\x1b\[\?25h/, out);
 });
