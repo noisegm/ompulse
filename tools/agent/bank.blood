@@ -221,23 +221,36 @@ priv fn trust_in(m: Memo) -> f64 needs { std.sys.Env } {
 priv struct Scored1 { id: str, score: f64 }
 
 /// The memories of one bank that fit, the best first.
-priv fn bank_search(root: str, bank: str, query: str, most: u64) -> Vec<Memo> needs { Machine } fails { Failed } {
+priv fn bank_search(root: str, bank: str, query: str, most: u64, set: Settings, by: str, mut vector: str) -> Vec<Memo> needs { Machine } fails { Failed } {
     if !(std.sys.Fs.exists(bank_file(root, bank)) ?? false) { return [] }
-    let set = settings(root, "")?
     let words = telling(query)
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    let by = embed_word(root)
     let cached = set.yes("bank", "cache")
     let voices = set.yes("bank", "voices")
-    let sorted = [w.clone() for w in words]
-    std.Vec.sort_by(mut sorted) { a, b => a.cmp(b) }
-    let key = "$most|$voices|$by|${std.text.join(sorted, " ")}"
+    let least = set.number(-1.0, "bank", "min_match", if std.text.lower(by).contains("qwen3") || std.text.lower(by).contains("harrier") { 0.5 } else { 0.65 })
+    // Embeddings depend on word order. Keep the text itself out of cache keys.
+    let key: str = ""
     if cached {
+        key = mark_of([std.json.encode(query), "$most|$voices|$least", std.json.encode(by),
+            std.json.encode(set.word("", "bank", "embed_prefix", "")), std.json.encode(set.yes("bank", "embed_kind")),
+            std.json.encode(set.word("", "mnemopi", "embeddingApiUrl", ""))])
         let had = bank_sql(root, bank, "SELECT found FROM answer WHERE ask=${sql_text(key)} AND at > ${now - 300};")?
         if !had.is_empty() {
             let ids = std.json.decode<Vec<Scored1>>(text_at(had[0], "found")) ?? []
             let out: Vec<Memo> = []
-            for p in ids { for r in bank_sql(root, bank, "SELECT $MEMO_ROW FROM memo WHERE id=${sql_text(p.id)};")? { let m = memo_of(r, bank); m.score = p.score; out.push(m) } }
+            if ids.is_empty() { return out }
+            let keys = std.text.join([sql_text(p.id) for p in ids], ",")
+            let rows = bank_sql(root, bank, "SELECT $MEMO_ROW FROM memo WHERE id IN ($keys);")?
+            // SQL IN has no ranking guarantee. Preserve scores and omit deleted rows.
+            for p in ids {
+                for r in rows {
+                    if text_at(r, "id") != p.id { continue }
+                    let m = memo_of(r, bank)
+                    m.score = p.score
+                    out.push(m)
+                    break
+                }
+            }
             return out
         }
     }
@@ -261,17 +274,19 @@ priv fn bank_search(root: str, bank: str, query: str, most: u64) -> Vec<Memo> ne
         }
     }
     if !by.is_empty() {
-        match (try embedded(root, [query.clone()], true)) {
-            .Ok(ask) => {
-                let least = set.number(-1.0, "bank", "min_match", if std.text.lower(by).contains("qwen3") || std.text.lower(by).contains("harrier") { 0.5 } else { 0.65 })
-                for r in bank_sql(root, bank, "SELECT $MEMO_ROW, vec FROM memo WHERE $MEMO_LIVE AND vec_by=${sql_text(by)} ORDER BY n DESC LIMIT 5000;")? {
-                    let m = memo_of(r, bank)
-                    let near = nearness(ask[0], m.vec)
-                    m.vec = ""
-                    match (std.Vec.find_index(found) { x => x.id == m.id }) { .Some(k) => found[k].near = near, .None => if near >= least { m.near = near; found.push(m) } }
-                }
-            },
-            .Err(e) => embed_trouble(root, e.why),
+        if vector.is_empty() {
+            match (try embedded(root, [query.clone()], true)) {
+                .Ok(ask) => vector = ask[0].clone(),
+                .Err(e) => embed_trouble(root, e.why),
+            }
+        }
+        if !vector.is_empty() {
+            for r in bank_sql(root, bank, "SELECT $MEMO_ROW, vec FROM memo WHERE $MEMO_LIVE AND vec_by=${sql_text(by)} ORDER BY n DESC LIMIT 5000;")? {
+                let m = memo_of(r, bank)
+                let near = nearness(vector, m.vec)
+                m.vec = ""
+                match (std.Vec.find_index(found) { x => x.id == m.id }) { .Some(k) => found[k].near = near, .None => if near >= least { m.near = near; found.push(m) } }
+            }
         }
     }
     for k in 0..found.len() {
@@ -283,7 +298,7 @@ priv fn bank_search(root: str, bank: str, query: str, most: u64) -> Vec<Memo> ne
     std.Vec.sort_by(mut found) { a, b => larger_first(a.score, b.score) }
     if voices { found = bank_voices(root, bank, query, found)? }
     let out = [m.clone() for m in found[0..std.num.min(found.len(), most)] if m.score > 0.0]
-    if cached {
+    if cached && (by.is_empty() || !vector.is_empty()) {
         let ids = [Scored1 { id: m.id.clone(), score: m.score } for m in out]
         let _ = try bank_sql(root, bank, "DELETE FROM answer WHERE at <= ${now - 300}; INSERT OR REPLACE INTO answer VALUES (${sql_text(key)}, $now, ${sql_text(std.json.encode(ids))});")
     }
@@ -342,8 +357,12 @@ priv fn bank_voices(root: str, bank: str, query: str, usual: [Memo]) -> Vec<Memo
 /// The memories that fit from every bank of the project, each once.
 priv fn bank_found(root: str, query: str, most: u64) -> Vec<Memo> needs { Machine } fails { Failed } {
     let out: Vec<Memo> = []
+    // A query vector is valid only for this lookup. Cache hits do no network work.
+    let vector: str = ""
+    let set = settings(root, "")?
+    let by = embed_word(root)
     for b in bank_from(root) {
-        for m in bank_search(root, b, query, most)? { if (std.Vec.find_index(out) { x => x.id == m.id || x.content == m.content }) is .None { out.push(m.clone()) } }
+        for m in bank_search(root, b, query, most, set, by, mut vector)? { if (std.Vec.find_index(out) { x => x.id == m.id || x.content == m.content }) is .None { out.push(m.clone()) } }
     }
     std.Vec.sort_by(mut out) { a, b => larger_first(a.score, b.score) }
     out.truncate(std.num.min(out.len(), most))

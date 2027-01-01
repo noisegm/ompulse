@@ -226,12 +226,17 @@ fn omp_imported_provider(imported: std.json.Value, name: str) -> bool {
 /// PROVIDER/MODEL, or else a model of the server at `url`. How much to think
 /// may follow, as in `fast:low`.
 pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed } {
+    model_settings()?.resolve_model(named, url, [], false)?
+}
+
+/// One catalog owns its provider list, including a deliberately empty one.
+/// A standalone resolution still checks bank-specific routes before discovery.
+fn ModelSettings.resolve_model(set: ModelSettings, named: str, url: str, known: [Provider], listed: bool = true) -> Choice needs { Machine } fails { Failed } {
     let word = named.clone()
     let think: str = ""
     let more: std.json.Value = .Null
     let from = url.clone()
     let room: u64 = 0
-    let set = model_settings()?
     let ours = set.section("models")
     let bare = false
     for _ in 0..4 {
@@ -255,7 +260,8 @@ pub fn choose(named: str, url: str) -> Choice needs { Machine } fails { Failed }
     let providers = set.section("providers")
     if start_first_provider(word, url, providers, set.section("modelProviderOrder")) is .Some(first) { word = "$first/$word" }
     let off = scoped_list(set.section("disabledProviders"))
-    let available = places_for(providers, off)?
+    let local: Vec<Provider> = if listed { [] } else { places_for(providers, off)? }
+    let available = if listed { known } else { local.view_of() }
     let c: Option<Choice> = .None
     if place(word, "/", 0) is .Some(k) {
         let whose = word[0..k].clone()

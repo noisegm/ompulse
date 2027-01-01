@@ -327,6 +327,61 @@ test("a bank searches by meaning, and by words alone when the server fails", asy
   assert.equal(rows(l, "SELECT count(*) n FROM memo WHERE vec_by='mine/other'")[0].n, 2);
 });
 
+test("one query embedding serves both banks, warm hits skip it and word order matters", async (t) => {
+  const server = await far(t, ({ body }) => ({
+    data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0] })),
+  }));
+  const l = await mind(
+    t,
+    {
+      memory: { kind: "bank" },
+      bank: { scope: "both", cache: true, embed: "mine/small", embed_kind: true },
+      providers: { mine: { url: `${server.url}/v1` } },
+    },
+    calling([
+      [
+        "retain",
+        {
+          items: [
+            { content: "Alice follows Bob in the global directory.", scope: "global" },
+            { content: "Bob follows Alice on the project." },
+          ],
+        },
+      ],
+    ]),
+  );
+  await l.pipe("go\n");
+  assert.equal(banks(l).length, 2);
+  const queries = () => server.asked.filter((a) => a.body.input_type === "query").length;
+  const start = queries();
+  const cold = await l.pipe("/memory find Alice follows Bob\n");
+  assert.match(cold.out, /global directory/);
+  assert.match(cold.out, /on the project/);
+  assert.equal(queries(), start + 1);
+  const warm = await l.pipe("/memory find Alice follows Bob\n");
+  assert.match(warm.out, /global directory/);
+  assert.match(warm.out, /on the project/);
+  assert.equal(queries(), start + 1);
+  await l.pipe("/memory find Bob follows Alice\n");
+  assert.equal(queries(), start + 2);
+});
+
+test("cached rows retain score order and tolerate a removed memo", async (t) => {
+  const l = await mind(t, { memory: { kind: "bank" }, bank: { cache: true } });
+  await l.pipe("/memory add Zebra first\n/memory add Zebra second\n/memory find Zebra\n");
+  const refs = rows(l, "SELECT id FROM memo ORDER BY n");
+  assert.equal(refs.length, 2);
+  const ranked = [
+    { id: refs[1].id, score: 0.9 },
+    { id: "absent", score: 0.8 },
+    { id: refs[0].id, score: 0.7 },
+  ];
+  rows(l, `UPDATE answer SET found='${JSON.stringify(ranked)}'`);
+  const result = await l.pipe("/memory find Zebra\n");
+  assert.match(result.out, /Zebra second[^]*Zebra first/);
+  assert.doesNotMatch(result.out, /absent/);
+});
+
 test("ties, voices, the cache and the judge change what a bank finds", async (t) => {
   const l = await mind(
     t,

@@ -524,11 +524,11 @@ fn Talk.omp_catalog(t: Talk, provider: str, setup: bool) -> Vec<OmpRow> needs { 
             }
         }
         for n in names_in(aliases) {
-            if (try choose(n, t.kept.url)) is .Ok(c) && (provider.is_empty() || provider == c.place.name) {
+            if (try settings.resolve_model(n, t.kept.url, available)) is .Ok(c) && (provider.is_empty() || provider == c.place.name) {
                 omp_add_model(mut rows, n, current, "Configured", dig(aliases, [n.clone()]))
             }
         }
-        if !setup && provider.is_empty() && !t.needs_login && !omp_has_choice(rows) && (try choose(current, t.kept.url)) is .Ok(c) && (try c.place.offered(3)) is .Ok(ids) {
+        if !setup && provider.is_empty() && !t.needs_login && !omp_has_choice(rows) && (try settings.resolve_model(current, t.kept.url, available)) is .Ok(c) && (try c.place.offered(3)) is .Ok(ids) {
             for id in ids {
                 if id.is_empty() || !model_enabled(enabled, c.place.name, id) { continue }
                 let name = if current.starts_with("${c.place.name}/") { "${c.place.name}/$id" } else { id.clone() }

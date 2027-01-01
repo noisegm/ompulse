@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
-import { server } from "./hands-bench.mjs";
+import { desktop, server } from "./hands-bench.mjs";
 import { lab } from "./chat-bench.mjs";
 
 const APP = `
@@ -44,40 +44,6 @@ GLib.timeout_add(500, lambda: say("ready"))
 Gtk.main()
 `;
 
-async function desktop(t) {
-  const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1000x700x24"], {
-    stdio: ["ignore", "ignore", "ignore", "pipe"],
-  });
-  const [n] = await once(x.stdio[3], "data");
-  const DISPLAY = `:${String(n).trim()}`;
-  const bus = spawn("dbus-daemon", ["--session", "--print-address", "--nofork"], {
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, DISPLAY },
-  });
-  const [address] = await once(bus.stdout, "data");
-  const env = { DISPLAY, DBUS_SESSION_BUS_ADDRESS: String(address).trim(), NO_AT_BRIDGE: "0" };
-  const app = spawn("/usr/bin/python3", ["-c", APP], {
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  let said = "";
-  app.stdout.on("data", (d) => (said += d));
-  t.after(() => {
-    app.kill();
-    bus.kill();
-    x.kill();
-  });
-  const saw = async (pattern) => {
-    for (let k = 0; k < 100; k++) {
-      if (pattern.test(said)) return;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.fail(`never ${pattern}: ${said}`);
-  };
-  await saw(/ready/);
-  return { env, saw };
-}
-
 function computer(t, d, settings = {}, env = {}) {
   const s = server(t, ["--answering"], {
     settings: { computer: { enabled: true, max_width: 1000, ...settings } },
@@ -103,7 +69,7 @@ const middle = (all, pattern) => {
 };
 
 test("menus run, elements are found by place and focus, text is selected and actions performed", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { s, c } = computer(t, d);
   const all = await tree(c);
   const items = await c({ action: "menu" });
@@ -131,7 +97,7 @@ test("menus run, elements are found by place and focus, text is selected and act
 });
 
 test("a drag follows its path with keys held, and HTML is pasted", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { c } = computer(t, d);
   const all = await tree(c);
   const area = middle(all, "drawing area");
@@ -165,7 +131,7 @@ test("a drag follows its path with keys held, and HTML is pasted", async (t) => 
 });
 
 test("a script drives the desktop and can do nothing else", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { s, c } = computer(t, d);
   await tree(c);
   writeAllow(s);
@@ -193,7 +159,7 @@ open(os.path.expanduser("~/.from-script"), "w").write("x")`);
 });
 
 test("a script in JavaScript drives the desktop the same way", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { s, c } = computer(t, d);
   await tree(c);
   writeFileSync(join(s.root, "desk/leaves.json"), '{"ask":["node*"]}');
@@ -228,7 +194,7 @@ function writeAllow(s) {
 }
 
 test("a ring shows where the agent points and is not in its pictures", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { s, c } = computer(t, d);
   await c({ action: "move", x: 700, y: 500 });
   const env = { ...process.env, ...d.env };
@@ -276,7 +242,7 @@ test("a ring shows where the agent points and is not in its pictures", async (t)
 });
 
 test("tools.agentCursorStyle picks the colour of the ring", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const env = { ...process.env, ...d.env };
   for (const [style, dark] of [
     ["raster", false],
@@ -309,7 +275,7 @@ test("tools.agentCursorStyle picks the colour of the ring", async (t) => {
 });
 
 test("pictures over a while, a video, and what is played", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const sound = `/tmp/pulse-${process.pid}`;
   const PULSE = { PULSE_RUNTIME_PATH: sound, PULSE_SERVER: `unix:${sound}/native` };
   execFileSync(
@@ -431,7 +397,7 @@ test("pictures over a while, a video, and what is played", async (t) => {
 });
 
 test("marks are drawn over a window, and a gesture takes a yes of its own", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const env = { ...process.env, ...d.env };
   const { s, c } = computer(t, d);
   const window = execFileSync("xdotool", ["search", "--onlyvisible", "--name", "."], { env })
@@ -631,7 +597,7 @@ test("marks are drawn over a window, and a gesture takes a yes of its own", asyn
 });
 
 test("the person's Escape stops the input, and a key of theirs makes ours wait", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const env = { ...process.env, ...d.env };
   const { s, c } = computer(t, d);
   const theirs = (key) => execFileSync("xdotool", ["key", key], { env });
@@ -650,7 +616,7 @@ test("the person's Escape stops the input, and a key of theirs makes ours wait",
 });
 
 test("where the person cannot be heard no input is sent, unless their settings accept that", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   // A folder where the listener writes its process number: it cannot start.
   const deaf = (s) =>
     mkdirSync(join(s.env.AGENT_STATE, "person", "pid", "taken"), { recursive: true });
@@ -665,7 +631,7 @@ test("where the person cannot be heard no input is sent, unless their settings a
 });
 
 test("a gesture stays held between steps, and a read-only run changes nothing", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const env = { ...process.env, ...d.env };
   const { s, c } = computer(t, d);
   const window = (await c({ action: "windows" })).match(/^(\d+)/m)[1];
@@ -717,7 +683,7 @@ test("a gesture stays held between steps, and a read-only run changes nothing", 
 });
 
 test("what the desktop can do, the focused window and what changed are asked", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { c } = computer(t, d);
   assert.deepEqual(JSON.parse(await c({ action: "capabilities" })), {
     platform: "x11",
@@ -737,7 +703,7 @@ test("what the desktop can do, the focused window and what changed are asked", a
 });
 
 test("an element is clicked and typed at, and found by what it holds", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { c } = computer(t, d);
   await tree(c);
   assert.match(await c({ action: "find", value: "no such words" }), /nothing mentions/);
@@ -748,7 +714,7 @@ test("an element is clicked and typed at, and found by what it holds", async (t)
 });
 
 test("the tree is narrowed and walked, and keys are held with the mouse", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { c } = computer(t, d);
   const role = "menu item";
   const found = (await c({ action: "find", role, limit: 1 })).split("\n");
@@ -784,7 +750,7 @@ test("act_on and expect on the desktop ask the judge", async (t) => {
     return { say: JSON.stringify({ index: line ? Number(line.slice(1, line.indexOf("]"))) : -1 }) };
   };
   const l = await lab(t, Array(2).fill(picks));
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const s = server(t, ["--answering"], {
     settings: {
       computer: { enabled: true },
@@ -822,7 +788,7 @@ test("a decision model as the judge is asked typed questions, and auto offers it
   far.listen(0, "127.0.0.1");
   await once(far, "listening");
   t.after(() => far.close());
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const s = server(t, ["--answering"], {
     settings: {
       computer: { enabled: true },

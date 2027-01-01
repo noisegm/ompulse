@@ -1,4 +1,6 @@
 // A tool server with settings of its own, for the tools that reach outside files.
+import assert from "node:assert/strict";
+import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
@@ -98,4 +100,41 @@ export function server(t, more = [], { settings = {}, env = {} } = {}) {
     return "";
   };
   return { root, src, env: own, child, raw, call, answer };
+}
+
+// Each test owns its X server, session bus and GTK application.
+export async function desktop(t, appSource) {
+  const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1000x700x24"], {
+    stdio: ["ignore", "ignore", "ignore", "pipe"],
+  });
+  const [n] = await once(x.stdio[3], "data");
+  const DISPLAY = `:${String(n).trim()}`;
+  const bus = spawn("dbus-daemon", ["--session", "--print-address", "--nofork"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    env: { ...process.env, DISPLAY },
+  });
+  const [address] = await once(bus.stdout, "data");
+  const env = { DISPLAY, DBUS_SESSION_BUS_ADDRESS: String(address).trim(), NO_AT_BRIDGE: "0" };
+  const app = spawn("/usr/bin/python3", ["-c", appSource], {
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let said = "";
+  app.stdout.on("data", (d) => (said += d));
+  t.after(() => {
+    app.kill();
+    bus.kill();
+    x.kill();
+  });
+  const saw = async (pattern) => {
+    for (let k = 0; k < 100; k++) {
+      if (pattern.test(said)) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.fail(`never ${pattern}: ${said}`);
+  };
+  await saw(/ready/);
+  const sh = (...w) =>
+    execFileSync(w[0], w.slice(1), { env: { ...process.env, ...env } }).toString();
+  return { env, saw, sh };
 }

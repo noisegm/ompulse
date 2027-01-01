@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { join } from "node:path";
 import test from "node:test";
-import { server } from "./hands-bench.mjs";
+import { desktop, server } from "./hands-bench.mjs";
 import { lab } from "./chat-bench.mjs";
 
 const ON = { computer: { enabled: true, max_width: 800 } };
@@ -36,40 +36,6 @@ GLib.timeout_add(500, lambda: print("ready", flush=True))
 Gtk.main()
 `;
 
-async function desktop(t) {
-  const x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1000x700x24"], {
-    stdio: ["ignore", "ignore", "ignore", "pipe"],
-  });
-  const [n] = await once(x.stdio[3], "data");
-  const DISPLAY = `:${String(n).trim()}`;
-  const bus = spawn("dbus-daemon", ["--session", "--print-address", "--nofork"], {
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, DISPLAY },
-  });
-  const [address] = await once(bus.stdout, "data");
-  const env = { DISPLAY, DBUS_SESSION_BUS_ADDRESS: String(address).trim(), NO_AT_BRIDGE: "0" };
-  const app = spawn("/usr/bin/python3", ["-c", APP], {
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  let said = "";
-  app.stdout.on("data", (d) => (said += d));
-  t.after(() => {
-    app.kill();
-    bus.kill();
-    x.kill();
-  });
-  const saw = async (pattern) => {
-    for (let k = 0; k < 100; k++) {
-      if (pattern.test(said)) return;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.fail(`never ${pattern}: ${said}`);
-  };
-  await saw(/ready/);
-  return { env, saw };
-}
-
 function standIn(dir, name, body) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
@@ -77,7 +43,7 @@ function standIn(dir, name, body) {
 }
 
 test("reads the tree and acts through it, reads text, one window, and in the background", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const bin = join(process.env.HOME, `.notice-${process.pid}`);
   standIn(bin, "notify-send", `echo "$@" >> ${bin}/said`);
   const s = server(t, ["--answering"], {
@@ -172,7 +138,7 @@ test("/computer on lets the chat start without being asked", async (t) => {
 });
 
 test("running programs are listed, and one is started with a file", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const data = mkdtempSync(join(tmpdir(), "apps-"));
   t.after(() => rmSync(data, { recursive: true, force: true }));
   const got = join(data, "got");
@@ -233,7 +199,7 @@ async function sized(s, args) {
 }
 
 test("a click reaches a window that is behind; a display's picture is clicked and read", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { s, c, tree } = await computer(t, d);
   const field = tree.match(/\[([\d.]+)\] text /)[1];
   await c({ action: "act", element: field, act: "set_text", text: "from behind" });
@@ -299,7 +265,7 @@ test("a click reaches a window that is behind; a display's picture is clicked an
 });
 
 test("on Wayland the tree and the windows come from what programs tell screen readers", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const { c, tree } = await computer(t, d, { DISPLAY: "", WAYLAND_DISPLAY: "wayland-1" });
   assert.match(tree, /frame 'Orders'/);
   assert.match(await c({ action: "windows" }), /^\d+\.\d+ {2}.*Orders$/m);
@@ -341,7 +307,7 @@ function jpegSize(jpeg) {
 }
 
 test("on a Mac a program is opened behind or in front, and a window brought to this Space", async (t) => {
-  const d = await desktop(t);
+  const d = await desktop(t, APP);
   const mac = mkdtempSync(join(tmpdir(), "mac-"));
   t.after(() => rmSync(mac, { recursive: true, force: true }));
   for (const [name, body] of [
