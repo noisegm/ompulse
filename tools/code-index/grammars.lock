@@ -1,0 +1,46 @@
+# Tree-sitter source archives pinned for the native search library.
+
+[[package]]
+name = "tree-sitter"
+version = "0.26.11"
+checksum = "af1c71c1c4cc0920b20d6b0f6572e7682cd07a6a2faec71067a31fa394c586df"
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+
+[[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+
+[[package]]
+name = "tree-sitter-javascript"
+version = "0.25.0"
+checksum = "68204f2abc0627a90bdf06e605f5c470aa26fdcb2081ea553a04bdad756693f5"
+
+[[package]]
+name = "tree-sitter-typescript"
+version = "0.23.2"
+checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+
+[[package]]
+name = "tree-sitter-go"
+version = "0.25.0"
+checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
+
+[[package]]
+name = "tree-sitter-java"
+version = "0.23.5"
+checksum = "0aa6cbcdc8c679b214e616fd3300da67da0e492e066df01bcf5a5921a71e90d6"
+
+[[package]]
+name = "tree-sitter-c"
+version = "0.24.2"
+checksum = "a9b2eb57a55fed6b00812912e730b7a275cf4fe98bfd6a5d76263d4438371728"
+
+[[package]]
+name = "tree-sitter-cpp"
+version = "0.23.4"
+checksum = "df2196ea9d47b4ab4a31b9297eaa5a5d19a0b121dceb9f118f6790ad0ab94743"

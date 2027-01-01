@@ -1,0 +1,99 @@
+namespace agent
+
+priv fn painted(cols: u64, text: str) -> str {
+    let whole = Paint { cols }
+    let once = "${whole.feed(text)}${whole.end()}"
+    // The same must come out however it is cut up.
+    let p = Paint { cols }
+    let out: str = ""
+    let k: u64 = 0
+    while k < text.len() {
+        let to = k + 1
+        while !std.text.is_char_boundary(text, to) { to += 1 }
+        out.push(p.feed(text[k..to]))
+        k = to
+    }
+    out.push(p.end())
+    assert out == once
+    in_theme(once, Colours {})
+}
+
+priv fn plainly(line: str, lang: str) -> str { in_theme(coloured(line, lang), Colours {}) }
+
+/// omp's own `dark-cosmos`, as a terminal of 24 bits shows it.
+priv fn cosmos() -> Colours {
+    let built = built_in_theme("dark-cosmos")
+    let tokens: Vec<str> = []
+    for k in 0..built.len() / 6 { tokens.push(hex_code(built[k * 6..k * 6 + 6], true)) }
+    whole_theme(tokens, false)
+}
+
+/// The code of a token in it.
+priv fn ink(token: u64) -> str { "\u{1b}[${cosmos().tokens[token]}m" }
+
+test "words are wrapped whole, and lists stay in line" {
+    assert painted(14, "one two three four") == "  one two\n  three four\n"
+    assert painted(14, "- one two three\n- x") == "  • one two\n    three\n  • x\n"
+    assert painted(14, "1. one two three") == "  1. one two\n     three\n"
+    assert painted(40, "a\n\nb") == "  a\n\n  b\n"
+}
+
+test "code, bold and headings" {
+    assert painted(60, "a `b c` d") == "  a \u{1b}[36mb c\u{1b}[39m d\n"
+    assert painted(60, "a **b c** d 2**3") == "  a \u{1b}[1mb c\u{1b}[22m d 2**3\n"
+    assert painted(60, "`**x**`") == "  \u{1b}[36m**x**\u{1b}[39m\n"
+    assert painted(60, "## Big **one**\nx") == "  \u{1b}[1mBig one\u{1b}[22m\n  x\n"
+}
+
+test "a code block keeps its lines as they are" {
+    assert painted(12, "```js x\nlet a  = 1 + 2 + 3\n  - b\n```\nend") == "  \u{1b}[34mlet\u{1b}[39m a  = \u{1b}[36m1\u{1b}[39m + \u{1b}[36m2\u{1b}[39m + \u{1b}[36m3\u{1b}[39m\n    - b\n  end\n"
+}
+
+test "a style that is never closed ends with its line" {
+    assert painted(60, "a `b\nc") == "  a \u{1b}[36mb\u{1b}[39m\n  c\n"
+}
+
+test "a code block that ends the answer leaves nothing behind" {
+    assert painted(60, "```\na\n```") == "  \u{1b}[36ma\u{1b}[39m\n"
+    assert painted(60, "```\na\n```\n") == "  \u{1b}[36ma\u{1b}[39m\n"
+    assert painted(60, "```\na") == "  \u{1b}[36ma\u{1b}[39m\n"
+}
+
+test "empty lines around an answer are not shown" {
+    assert painted(60, "\n\na\n\n\n\nb\n\n") == "  a\n\n  b\n"
+    assert painted(60, "```\na\n\n\nb\n```\n\n") == "  \u{1b}[36ma\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36m\u{1b}[39m\n  \u{1b}[36mb\u{1b}[39m\n"
+}
+
+test "a table has its columns under each other, unless it does not fit" {
+    let table = "a:\n\n| Name | n |\n|---|:--|\n| `漢字` x | 1 |\n| b | 22 |\n\nend"
+    assert painted(60, table) == "  a:\n\n\u{1b}[1m  Name    n\u{1b}[22m\n  漢字 x  1\n  b       22\n\n  end\n"
+    assert painted(9, "| Name | n |\n|---|---|\n| b | 22 |") == "  | Name | n |\n  |---|---|\n  | b | 22 |\n"
+}
+
+test "code has its colours, and a theme changes them" {
+    assert plainly("let a = \"x\" // no", "js") == "\u{1b}[34mlet\u{1b}[39m a = \u{1b}[32m\"x\"\u{1b}[39m \u{1b}[2m// no\u{1b}[22m"
+    assert plainly("fn a<'b>(n: 12)", "rust") == "\u{1b}[34mfn\u{1b}[39m a<'b>(n: \u{1b}[36m12\u{1b}[39m)"
+    assert plainly("+a", "diff") == "\u{1b}[32m+a\u{1b}[39m"
+    assert bare(coloured("é = 'ü\\'' # é", "python")) == "é = 'ü\\'' # é"
+    assert in_theme("\u{1b}[31ma\u{1b}[32mb", Colours { plain: [("31", "32"), ("32", "33")] }) == "\u{1b}[32ma\u{1b}[33mb"
+}
+
+test "each kind of text has its own colour of omp's theme" {
+    let p = Paint { cols: 60 }
+    let out = in_theme("${p.feed("# Big\n- a `b`\n> said\n[x](https://y.z)\n```js\nlet a = f(\"s\") // no\n```\n")}${p.end()}", cosmos())
+    for want in ["${ink(MD_HEADING)}Big", "${ink(MD_LIST_BULLET)}•", "${ink(MD_QUOTE_BORDER)}│${ink(MD_QUOTE)} said", "${ink(MD_LINK)}x", "${ink(MD_LINK_URL)}(https://y.z)", "${ink(SYNTAX_KEYWORD)}let", "${ink(SYNTAX_FUNCTION)}f", "${ink(SYNTAX_STRING)}\"s\"", "${ink(SYNTAX_COMMENT)}// no\u{1b}[22;39m"] { assert out.contains(want) }
+    assert !out.contains("38;5;1")
+}
+
+test "dim text of a theme ends in the terminal's colour, and comes back after another" {
+    let c = Colours { plain: [("2", "38;5;240")], tokens: ["38;5;1"] }
+    assert in_theme("\u{1b}[2ma${tone(0, "")}b${TONE_END}c\u{1b}[22md", c) == "\u{1b}[38;5;240ma\u{1b}[38;5;1mb\u{1b}[38;5;240mc\u{1b}[22;39md"
+    assert in_theme("a${tone(0, "")}b${TONE_END}${untoned("33")}c", Colours {}) == "ab\u{1b}[33mc"
+}
+
+test "every built-in theme has every colour" {
+    assert OMP_THEMES.len() == 102
+    for t in OMP_THEMES { assert t.1.len() == 6 * std.text.split(THEME_TOKENS, " ").len() }
+    assert nearest_of_256(122, 162, 247) == 111
+    assert nearest_of_256(128, 128, 128) == 244
+}

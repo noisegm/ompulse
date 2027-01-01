@@ -1,0 +1,201 @@
+namespace agent
+
+priv fn typed(l: Line, keys: str) -> Line { let m = l.clone(); let _ = m.take(std.bytes.of_str(keys)); m }
+
+test "typing, moving and deleting, with characters of more than one byte" {
+    let l = typed(Line {}, "héllo\u{1b}[D\u{1b}[D\u{7f}X")
+    assert l.text == "héXlo"
+    assert typed(l, "\u{1}é\u{1b}[3~").text == "ééXlo"
+    assert typed(l, "\u{5} two words\u{17}").text == "héXlo two "
+    assert typed(l, "\u{15}").text == "lo"
+    assert typed(l, "\u{b}").text == "héX"
+}
+
+test "a key that arrives in pieces is one key" {
+    let l = Line {}
+    assert l.take([195]) == .Nothing
+    assert l.text == ""
+    let _ = l.take([169, 27])
+    let _ = l.take([91])
+    let _ = l.take([68, 97])
+    assert l.text == "aé"
+}
+
+test "enter sends, a paste with line breaks does not" {
+    let l = Line {}
+    assert l.take(std.bytes.of_str("a\u{1b}[200~x\r\ty\n\u{1b}[201~")) == .Nothing
+    assert l.text == "ax\n\ty\n"
+    assert l.take(std.bytes.of_str("\rnext")) == .Send
+    l.next()
+    assert l.take([]) == .Nothing
+    assert l.text == "next"
+}
+
+test "what was sent before comes back, and what was being typed too" {
+    let l = Line.with(["one", "two"])
+    assert typed(l, "dra\u{1b}[A").text == "two"
+    assert typed(l, "dra\u{1b}[A\u{1b}[A\u{1b}[A").text == "one"
+    assert typed(l, "dra\u{1b}[A\u{1b}[A\u{1b}[B\u{1b}[B").text == "dra"
+}
+
+test "ctrl-c drops the text first and leaves when there is none" {
+    let l = Line {}
+    assert l.take(std.bytes.of_str("abc\u{3}")) == .Drop
+    let empty = Line {}
+    assert empty.take([3]) == .Quit
+    assert empty.take([4]) == .Quit
+}
+
+test "long and wide text is broken into rows, with the cursor in the right one" {
+    let l = typed(Line {}, "abcdefgh")
+    let r = l.rows(8)
+    assert r.rows == ["› abcde", "  fgh"]
+    assert r.row == 1 && r.col == 5
+    let wide = typed(Line {}, "漢字漢").rows(8)
+    assert wide.rows == ["› 漢字", "  漢"]
+    assert typed(Line {}, "a\nb").rows(20).rows == ["› a", "  b"]
+}
+
+test "text from elsewhere cannot steer the terminal" {
+    assert plain("a\u{1b}]0;x\u{7}b\u{9b}2Jé\n\tz") == "a]0;xb2Jé\n\tz"
+}
+
+test "tab adds only what is certain" {
+    let l = Line {}
+    let _ = l.take(std.bytes.of_str("see src/ma"))
+    assert l.take([9]) == .Complete
+    assert l.word_before() == "src/ma"
+    assert shared_start(["main.c ", "map/", "x"], "ma") == ""
+    assert shared_start(["main.c ", "main.h "], "ma") == "in."
+    assert shared_start(["né ", "nè "], "n") == ""
+    assert shared_start(["main.c "], "ma") == "in.c "
+    assert shared_start([], "ma") == ""
+}
+
+test "the title says how it goes, and nothing in it can steer the terminal" {
+    assert title_line("working", "fix\nit\u{7}", false) == "\u{1b}]2;● fix it\u{1b}\\"
+    assert title_line("clear", "", false) == "\u{1b}]2;\u{1b}\\"
+    let done = title_line("done", "fix", true)
+    assert done.contains("]2;✓ fix") && done.contains("]99;i=agent:d=1:e=1:p=body:o=unfocused;${coded("fix")}")
+}
+
+priv fn vim(text: str, keys: str) -> str {
+    let l = Line { text: text.clone(), vim: true }
+    l.at = text.len()
+    let _ = l.take([27])
+    l.settle()
+    let _ = l.take(std.bytes.of_str(keys))
+    l.settle()
+    l.text.clone()
+}
+
+test "the keys of vim" {
+    assert vim("one two three", "0dw") == "two three"
+    assert vim("one two three", "0wcwX") == "one X three"
+    assert vim("one two", "bD") == "one "
+    assert vim("one two", "ddu") == "one two"
+    assert vim("one two", "0ywP") == "one one two"
+    assert vim("one", "0rXA!") == "Xne!"
+    assert vim("a\nb", "ggx") == "\nb"
+    assert vim("né", "x") == "n"
+    // Typed so fast that Escape and the letter come together.
+    let l = Line { text: "ab", at: 2, vim: true }
+    let _ = l.take(std.bytes.of_str("\u{1b}x"))
+    assert l.text == "a"
+}
+
+test "Vim's motions, counts and finds" {
+    assert vim("one two three", "0d2w") == "three"
+    assert vim("one two three", "03x") == " two three"
+    assert vim("a.b(c) d", "0dW") == "d"
+    assert vim("one two", "$$dge") == "on"
+    assert vim("a,b,c", "0df,;x") == "bc"
+    assert vim("abcabc", "0dtc") == "cabc"
+    assert vim("abcabc", "02fcD") == "abcab"
+    assert vim("x = (a(b)) + 1", "0f(d%") == "x =  + 1"
+    assert vim("one\ntwo\nthree", "ggjdd") == "one\nthree"
+    assert vim("one\ntwo\nthree", "ggdj") == "three"
+    assert vim("one\ntwo\nthree", "2Gdw") == "one\n\nthree"
+    assert vim("a\n\nb\nc", "ggd}") == "\nb\nc"
+    assert vim("  a\n  b", "ggjd-") == ""
+}
+
+test "Vim's edits, text objects, cases and indents" {
+    assert vim("call(one, two)", "0fodi(") == "call()"
+    assert vim("say \"hi there\" now", "0ci\"bye") == "say \"bye\" now"
+    assert vim("one two three", "0wdaw") == "one three"
+    assert vim("{ [x] }", "0fxda[") == "{  }"
+    assert vim("a\nb\n\nc", "ggdap") == "c"
+    assert vim("abc", "0~~") == "ABc"
+    assert vim("one two", "0gUw") == "ONE two"
+    assert vim("One Two", "0guu") == "one two"
+    assert vim("a\nb", "gg>j") == "  a\n  b"
+    assert vim("  a\n  b", "ggj<<") == "  a\nb"
+    assert vim("a\n   b", "ggJ") == "a b"
+    assert vim("a\n   b", "gggJ") == "a   b"
+    assert vim("abc", "03rz") == "zzz"
+    assert vim("abc", "0Rxy") == "xyc"
+    assert vim("abc", "0sZ") == "Zbc"
+}
+
+test "Vim repeats, counts an insert, undoes and redoes" {
+    assert vim("one two three", "0dw.") == "three"
+    assert vim("ab", "03ix\u{1b}") == "xxxab"
+    assert vim("a", "2ohi\u{1b}") == "a\nhi\nhi"
+    assert vim("one two", "0cwX\u{1b}w.") == "X X"
+    assert vim("abc", "0xxuu") == "abc"
+    assert vim("abc", "0xu\x12") == "bc"
+}
+
+test "Vim's registers and Visual mode" {
+    assert vim("one two", "0\"ayww\"ap") == "one tone wo"
+    assert vim("a\nb", "ggyyp") == "a\na\nb"
+    assert vim("a\nb", "ggddp") == "b\na"
+    assert vim("ab cd", "0\"_dwP") == "cd"
+    assert vim("one two", "0ve~") == "ONE two"
+    assert vim("one two", "0viwd") == " two"
+    assert vim("a\nb\nc", "ggVjd") == "c"
+    assert vim("one two", "0ywwviwp") == "one one "
+    assert vim("abc", "0vllrz") == "zzz"
+    let l = Line { text: "one two", vim: true, normal: true }
+    let _ = l.take(std.bytes.of_str("ve"))
+    assert l.mode_word(false) == "VISUAL" && l.mode_word(true) == "◉"
+    assert l.takes_escape()
+}
+
+test "keys of the person's own, and the rest of what was sent before" {
+    let l = Line.with(["fix the parser now"])
+    l.keys = [(key_bytes("alt-m") ?? "", "/model next")]
+    assert l.take(std.bytes.of_str("a\u{1b}m")) == .Order
+    assert l.order == "/model next" && l.text == "a"
+    assert key_bytes("ctrl-o") == .Some("\u{f}")
+    assert key_bytes("what") is .None
+    let g = typed(Line.with(["fix the parser now"]), "fix th")
+    assert g.ghost() == "e parser now"
+    assert typed(g, "\u{1b}[C").text == "fix the parser now"
+    assert typed(Line.with(["fix the parser now"]), "a par").ghost() == "ser"
+}
+
+test "names that fit, the best first" {
+    assert like(["src/main.c", "domain.txt", "src/m/a/x"], "main") == ["src/main.c", "domain.txt"]
+    let l = typed(Line {}, "see @ma")
+    l.swap_word("@src/main.c ")
+    l.swap_word("@domain.txt ")
+    assert l.text == "see @domain.txt "
+}
+
+test "native first prompt uses the same completion list for arrows, clicks and Enter" {
+    let home = Line { home: true, home_menu: ["/model ", "/login "], text: "/", at: 1 }
+    let next = typed(home, "\u{1b}[B")
+    assert next.home_index == 1 && next.text == "/"
+    assert next.take([13]) == .Send && next.text == "/login "
+    assert typed(home, "\u{1b}[99;1~").text == "/login "
+    assert typed(home, "\u{1b}[99;9~").text == "/"
+    assert typed(home, "\u{1b}[A\t").text == "/login "
+    assert typed(home, "x").home_menu.is_empty()
+    let back = typed(home, "\u{1b}")
+    back.settle()
+    assert back.home && back.text == "/" && back.dismissed == "/" && back.home_menu.is_empty()
+    let file = Line { home: true, home_menu: ["@src/main.txt "], text: "read @sr", at: 8 }
+    assert file.take([13]) == .Nothing && file.text == "read @src/main.txt "
+}

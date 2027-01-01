@@ -1,0 +1,94 @@
+namespace agent
+
+// omp's themes as they are: the built-in ones, and theme files,
+// `themes/NAME.json` beside our settings or in omp's own folder.
+
+/// The SGR code of each of omp's tokens, in the order of `THEME_TOKENS`, or
+/// nothing if there is no such theme. A token that a file leaves out is "".
+pub fn theme_colours(name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if name.is_empty() || name.contains("/") || name.contains("..") { return [] }
+    let depth = std.sys.Env.var("COLORTERM") ?? ""
+    let true_colour = depth == "truecolor" || depth == "24bit"
+    let out: Vec<str> = []
+    // As in omp, a file does not hide a built-in theme of its name.
+    let built = built_in_theme(name)
+    if !built.is_empty() {
+        for k in 0..built.len() / 6 { out.push(hex_code(built[k * 6..k * 6 + 6], true_colour)) }
+        return out
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let text = file_text(std.path.join(settings_folder(), "themes/$name.json")) ?? file_text(std.path.join(home, ".omp/agent/themes/$name.json")) ?? return []
+    let theme = std.json.Value.parse(text) ?? return []
+    let colours = theme.get("colors") ?? return []
+    let vars = theme.get("vars") ?? std.json.Value.Null
+    for token in std.text.split(THEME_TOKENS, " ") {
+        let given = colours.get(token) ?? { out.push(""); continue }
+        out.push(colour_code(given, vars, true_colour, 0))
+    }
+    out
+}
+
+/// A colour as a theme writes it: `#RRGGBB`, a number of the 256, the name of a
+/// variable, or "" for the terminal's own.
+priv fn colour_code(given: std.json.Value, vars: std.json.Value, true_colour: bool, deep: u64) -> str {
+    if given.as_str() is .None {
+        let n = std.num.parse_u64(std.json.encode(given)) ?? 256
+        return if n < 256 { "38;5;$n" } else { "" }
+    }
+    let text = given.as_str() ?? ""
+    if text.is_empty() { return "39" }
+    if !text.starts_with("#") {
+        if deep > 8 { return "" }
+        let name: str = if text.starts_with("$$") { text[1..text.len()].clone() } else { text.clone() }
+        return colour_code(vars.get(name) ?? return "", vars, true_colour, deep + 1)
+    }
+    if text.len() == 4 { text = "#${text[1..2]}${text[1..2]}${text[2..3]}${text[2..3]}${text[3..4]}${text[3..4]}" }
+    if text.len() < 7 { "" } else { hex_code(text[1..7], true_colour) }
+}
+
+/// The code of `rrggbb`; without 24 bits, the one of the 256 that omp takes.
+priv fn hex_code(hex: str, true_colour: bool) -> str {
+    let parts: Vec<u64> = []
+    for k in [0u64, 2, 4] {
+        // `------` is the terminal's own.
+        let high = hex_digit(hex.byte(k)) ?? return "39"
+        let low = hex_digit(hex.byte(k + 1)) ?? return "39"
+        parts.push(high * 16 + low)
+    }
+    if true_colour { return "38;2;${parts[0]};${parts[1]};${parts[2]}" }
+    "38;5;${nearest_of_256(parts[0], parts[1], parts[2])}"
+}
+
+priv const CUBE: [u64; 6] = [0, 95, 135, 175, 215, 255]
+
+/// The nearest of the 6x6x6 colours, or a grey that is nearer to what is
+/// nearly grey itself.
+pub fn nearest_of_256(r: u64, g: u64, b: u64) -> u64 {
+    let (x, y, z) = (cube_step(r), cube_step(g), cube_step(b))
+    let cube = 16 + 36 * x + 6 * y + z
+    let mean = (299 * r + 587 * g + 114 * b + 500) / 1000
+    let step: u64 = 0
+    for k in 0..24 { if colour_gap(8 + 10 * k, mean) < colour_gap(8 + 10 * step, mean) { step = k } }
+    let level = 8 + 10 * step
+    let spread = std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b))
+    if spread < 10 && colour_distance(r, g, b, level, level, level) < colour_distance(r, g, b, CUBE[x], CUBE[y], CUBE[z]) { 232 + step } else { cube }
+}
+
+priv fn colour_gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn cube_step(v: u64) -> u64 {
+    let best: u64 = 0
+    for k in 0..6 { if colour_gap(CUBE[k], v) < colour_gap(CUBE[best], v) { best = k } }
+    best
+}
+
+/// How far two colours are apart, as the eye weighs red, green and blue.
+priv fn colour_distance(r: u64, g: u64, b: u64, x: u64, y: u64, z: u64) -> u64 {
+    299 * colour_gap(r, x) * colour_gap(r, x) + 587 * colour_gap(g, y) * colour_gap(g, y) + 114 * colour_gap(b, z) * colour_gap(b, z)
+}
+
+priv fn hex_digit(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { return .Some(b.to_u64() - 48) }
+    let l = if b >= 65 && b <= 70 { b + 32 } else { b }
+    if l >= 97 && l <= 102 { .Some(l.to_u64() - 87) } else { .None }
+}

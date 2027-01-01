@@ -1,0 +1,211 @@
+namespace agent
+
+/// The colours of the person, in place of ours.
+pub struct Colours {
+    /// What goes to the terminal instead of one of our plain codes.
+    pub plain: Vec<(str, str)> = []
+    /// The code of each of omp's tokens, or empty without one of its themes.
+    pub tokens: Vec<str> = []
+}
+
+/// Text in the colour of one of omp's tokens. Without a theme it is `plain`,
+/// one of the terminal's own codes; "" leaves the text as it is.
+pub fn tone(token: u64, plain: str) -> str { "\u{1b}[38;5;${1000 + token};${plain}m" }
+
+/// Ends a `tone` that is nothing without a theme.
+pub const TONE_END: str = "\u{1b}[38;5;1998;m"
+
+/// A code for where there is no theme; in one of omp's such text has no colour
+/// of its own.
+pub fn untoned(plain: str) -> str { "\u{1b}[38;5;1999;${plain}m" }
+
+pub fn theme_of(s: Settings) -> Colours needs { std.sys.Env, std.sys.Fs } {
+    // `theme.dark` or `theme.light`, by what the terminal says of its background.
+    let behind = std.sys.Env.var("COLORFGBG") ?? ""
+    let light = behind.ends_with(";15") || behind.ends_with(";7")
+    let of_omp = s.value("theme", if light { "light" } else { "dark" })
+    let ours_only = of_omp is .None
+    let given = of_omp ?? s.value("chat", "theme") ?? std.json.Value.Null
+    // Blue and orange without a theme of one's own.
+    let named: str = given.as_str() ?? ""
+    let blind = s.yes("chat", "colorBlindMode")
+    if given is .Null && blind { named = "colour-blind" }
+    // omp has a `light` of its own, which `theme.dark` and `theme.light` mean.
+    let one_of_ours = false
+    if ours_only { for n in THEMES { if n == named { one_of_ours = true } } }
+    if !one_of_ours && !named.is_empty() {
+        let tokens = theme_colours(named)
+        if !tokens.is_empty() { return whole_theme(tokens, blind) }
+    }
+    let names: [str; 5] = ["dim", "red", "green", "blue", "code"]
+    let ours: [str; 5] = ["2", "31", "32", "34", "36"]
+    let theirs: [str; 5] = match named {
+        // Blue and orange can be told apart by nearly everyone.
+        "colour-blind" => ["2", "38;5;208", "38;5;33", "34", "36"],
+        "light" => ["38;5;242", "38;5;160", "38;5;28", "38;5;25", "38;5;30"],
+        "mono" => ["2", "1", "1", "1", "4"],
+        _ => ours.clone(),
+    }
+    let out: Vec<(str, str)> = []
+    for k in 0..5 {
+        let own = text_at(given, names[k])
+        let sound = !own.is_empty()
+        for c in 0..own.len() { if own.byte(c) != 59 && (own.byte(c) < 48 || own.byte(c) > 57) { sound = false } }
+        let to = if sound { own } else { theirs[k].clone() }
+        if to != ours[k] { out.push((ours[k].clone(), to)) }
+    }
+    Colours { plain: out }
+}
+
+/// One of omp's themes: its tokens, and what they say of our plain codes.
+priv fn whole_theme(tokens: Vec<str>, blind: bool) -> Colours {
+    let named = std.text.split(THEME_TOKENS, " ")
+    let out = tokens.clone()
+    if blind { for k in 0..out.len() { if (named[k] == "toolDiffAdded" || named[k] == "success") && !out[k].is_empty() { out[k] = "38;5;33" } } }
+    let meant: [(str, str); 11] = [
+        ("2", "dim"), ("90", "dim"), ("31", "error"), ("32", "success"), ("33", "warning"), ("34", "accent"),
+        ("35", "customMessageLabel"), ("36", "mdCode"),
+        ("48;5;236", "statusLineBg"), ("48;5;52", "toolErrorBg"), ("48;5;22", "toolSuccessBg"),
+    ]
+    let plain: Vec<(str, str)> = []
+    for m in meant {
+        for k in 0..out.len() {
+            if named[k] != m.1 || out[k].is_empty() { continue }
+            plain.push((m.0.clone(), if m.0.starts_with("48") { behind_text(out[k]) } else { out[k].clone() }))
+        }
+    }
+    Colours { plain, tokens: out }
+}
+
+/// The code that puts a colour behind the text.
+pub fn behind_text(code: str) -> str { "4${code[1..code.len()]}" }
+
+/// The tokens of a theme by name, for the extensions.
+pub fn Colours.told(c: Colours) -> str {
+    let named = std.text.split(THEME_TOKENS, " ")
+    let out: Vec<str> = []
+    for k in 0..c.tokens.len() { if !c.tokens[k].is_empty() { out.push("${std.json.encode(named[k])}:${std.json.encode(if named[k].ends_with("Bg") { behind_text(c.tokens[k]) } else { c.tokens[k].clone() })}") } }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// Keeps the colours for what writes to the terminal without a `View`.
+pub fn Colours.keep(c: Colours) needs { Addons } {
+    Addons.note("colours", "${std.text.join(c.tokens, " ")}\n${std.text.join(["${p.0}=${p.1}" for p in c.plain], " ")}")
+}
+
+/// `text` in the colours that were kept.
+pub fn in_kept_theme(text: str) -> str needs { Addons } {
+    let kept = std.text.split(Addons.noted("colours"), "\n")
+    let c = Colours {}
+    if kept.len() == 2 {
+        if !kept[0].is_empty() { c.tokens = [x.clone() for x in std.text.split(kept[0], " ")] }
+        for p in std.text.split(kept[1], " ") { if (try std.text.split_once(p, "=")) is .Ok(both) { c.plain.push((both.before.clone(), both.after.clone())) } }
+    }
+    in_theme(text, c)
+}
+
+pub const THEMES: [str; 4] = ["default", "light", "colour-blind", "mono"]
+
+pub fn in_theme(text: str, theme: Colours) -> str {
+    let out: str = ""
+    let done: u64 = 0
+    let k: u64 = 0
+    // Text that is dim in a colour of the theme. What ends dimness ends that
+    // colour, and what ends a colour within it goes back to that one.
+    let dimmed: str = ""
+    while k + 2 < text.len() {
+        if text.byte(k) != 27 || text.byte(k + 1) != 91 { k += 1; continue }
+        let end = k + 2
+        while end < text.len() && (text.byte(end) == 59 || text.byte(end) >= 48 && text.byte(end) <= 57) { end += 1 }
+        if end >= text.len() || text.byte(end) != 109 { k = end; continue }
+        out.push(text[done..k])
+        let code: str = text[k + 2..end].clone()
+        done = end + 1
+        k = done
+        let dim = code == "2"
+        let own: str = ""
+        if code.starts_with("38;5;") {
+            let parts = std.text.split(code, ";")
+            // No terminal has a thousand colours: such a number is a token's.
+            let number = std.num.parse_u64(parts[2]) ?? 0
+            if parts.len() == 4 && number >= 1000 {
+                let token = number - 1000
+                let themed = !theme.tokens.is_empty()
+                code = parts[3].clone()
+                dim = code == "2"
+                if token == 998 {
+                    if !themed { continue }
+                    code = "39"
+                } else if token == 999 {
+                    if themed { continue }
+                } else if token < theme.tokens.len() { own = theme.tokens[token].clone() }
+                if own.is_empty() && code.is_empty() { continue }
+            }
+        }
+        if own.is_empty() { for p in theme.plain { if p.0 == code { own = p.1.clone() } } }
+        if own.is_empty() {
+            if code == "0" || code.is_empty() { dimmed = "" }
+            if code == "39" && !dimmed.is_empty() { code = dimmed.clone() }
+            if code == "22" && !dimmed.is_empty() { dimmed = ""; code = "22;39" }
+            out.push("\u{1b}[${code}m")
+            continue
+        }
+        if dim && own != "2" { dimmed = own.clone() }
+        out.push("\u{1b}[${own}m")
+    }
+    if done == 0 { return text.clone() }
+    out.push(text[done..text.len()])
+    out
+}
+
+priv const WORDS: str = " and as async await bool break case catch class const continue def default defer del do done elif else elsif end enum esac except export extends extern false fi final finally float fn for from func function go goto if impl import in int interface is let long loop match mod module mut namespace new nil none None not null or package pass private pub public raise return self Self static str string struct super switch then this throw throws trait true True False try type typedef undefined union unless unsafe unsigned until use using var void when where while with yield select insert update delete create table into values set join on group by order limit "
+
+/// How the comments of a language begin.
+priv fn remark(lang: str) -> str {
+    match lang {
+        "sh" | "bash" | "zsh" | "shell" | "python" | "py" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "perl" | "make" | "makefile" | "dockerfile" | "r" | "elixir" | "nix" | "conf" | "ini" => "#",
+        "sql" | "lua" | "haskell" | "hs" | "ada" => "--",
+        "c" | "cpp" | "c++" | "h" | "cs" | "csharp" | "java" | "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "go" | "rust" | "rs" | "swift" | "kotlin" | "kt" | "scala" | "php" | "dart" | "zig" | "blood" | "css" | "scss" | "json" | "jsonc" | "proto" => "//",
+        _ => "",
+    }
+}
+
+/// Whether `coloured` knows the comments, and so the code, of a language.
+pub fn knows_language(lang: str) -> bool { !remark(lang).is_empty() }
+
+/// A line of code with its strings, numbers, words and comments in colour. One
+/// in a language we do not know has one colour.
+pub fn coloured(line: str, lang: str) -> str {
+    if lang == "diff" || lang == "patch" {
+        let c: str = if line.starts_with("+") { tone(TOOL_DIFF_ADDED, "32") } else if line.starts_with("-") { tone(TOOL_DIFF_REMOVED, "31") } else if line.starts_with("@@") { BLUE.clone() } else { "" }
+        return if c.is_empty() { line.clone() } else { "$c$line\u{1b}[39m" }
+    }
+    let mark = remark(lang)
+    if mark.is_empty() { return "${tone(MD_CODE_BLOCK, "36")}$line\u{1b}[39m" }
+    let out: str = ""
+    let k: u64 = 0
+    while k < line.len() {
+        let from = k
+        let b = line.byte(k)
+        if line[k..line.len()].starts_with(mark) && (k == 0 || line.byte(k - 1) == 32 || mark == "//") { out.push("${tone(SYNTAX_COMMENT, "2")}${line[k..line.len()]}\u{1b}[22m"); break }
+        if b == 34 || b == 39 || b == 96 {
+            k += 1
+            while k < line.len() && line.byte(k) != b { k += if line.byte(k) == 92 { 2 } else { 1 } }
+            k = std.num.min(k + 1, line.len())
+            while !std.text.is_char_boundary(line, k) { k += 1 }
+            // One alone is an apostrophe or a lifetime.
+            if line.byte(k - 1) != b || k == from + 1 { k = from + 1; out.push(line[from..k]) } else { out.push("${tone(SYNTAX_STRING, "32")}${line[from..k]}\u{1b}[39m") }
+            continue
+        }
+        while k < line.len() && (line.byte(k) == 95 || line.byte(k) >= 128 || (line.byte(k) >= 48 && line.byte(k) <= 57) || (line.byte(k) >= 65 && line.byte(k) <= 90) || (line.byte(k) >= 97 && line.byte(k) <= 122)) { k += 1 }
+        if k == from {
+            k += 1
+            let c = line[from..k]
+            out.push(if "()[]{},;:.".contains(c) { "${tone(SYNTAX_PUNCTUATION, "")}$c$TONE_END" } else if b > 32 && b < 127 { "${tone(SYNTAX_OPERATOR, "")}$c$TONE_END" } else { c.clone() })
+            continue
+        }
+        let word = line[from..k]
+        if b >= 48 && b <= 57 { out.push("${tone(SYNTAX_NUMBER, "36")}$word\u{1b}[39m") } else if WORDS.contains(" $word ") { out.push("${tone(SYNTAX_KEYWORD, "34")}$word\u{1b}[39m") } else if k < line.len() && line.byte(k) == 40 { out.push("${tone(SYNTAX_FUNCTION, "")}$word$TONE_END") } else if b >= 65 && b <= 90 { out.push("${tone(SYNTAX_TYPE, "")}$word$TONE_END") } else { out.push(word) }
+    }
+    out
+}
