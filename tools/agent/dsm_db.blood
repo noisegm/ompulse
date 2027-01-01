@@ -240,7 +240,7 @@ priv fn autosave(folder: str) needs { Machine } fails { Failed } {
 }
 
 /// The helpers a script finds: the views of `dsm`, over binutils.
-priv const HELPERS: str = r#"import ast, base64, json, os, re, signal, subprocess, sys, threading, time, traceback
+priv const HELPERS: str = r#"import ast, base64, fcntl, json, os, re, signal, subprocess, sys, time, traceback
 PATH, FOLDER = sys.argv[1], sys.argv[2]
 NOTES, EDITS = {}, os.path.join(FOLDER, "edits.jsonl")
 def _run(*w): return subprocess.run(w, capture_output=True, text=True, check=True).stdout
@@ -513,16 +513,20 @@ def _run_code(code):
     else:
         exec(compile(tree, "<exec>", "exec"), globals())
 def _late(*_): raise TimeoutError("the script ran out of time; what it had set is kept")
-def _beat():
-    while True:
-        open(os.path.join(FOLDER, "alive"), "w").close()
-        time.sleep(0.2)
+# The system lets go of this lock when the process ends, and only then. A thread
+# that says so now and again is held up by any call that keeps Python to itself.
+ALIVE = os.path.join(FOLDER, "alive")
+_held = open(ALIVE, "w")
+fcntl.flock(_held, fcntl.LOCK_EX)
+def _ours():
+    """Whether no other worker has taken this one's place."""
+    try: return os.path.samestat(os.fstat(_held.fileno()), os.stat(ALIVE))
+    except OSError: return False
 def _serve(idle):
     global NOTES
-    threading.Thread(target=_beat, daemon=True).start()
     signal.signal(signal.SIGALRM, _late)
     stop, last = os.path.join(FOLDER, "stop"), time.time()
-    while os.path.isdir(FOLDER) and not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
+    while _ours() and not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
         asked = sorted(n for n in os.listdir(FOLDER) if n.startswith("req-") and n.endswith(".json"))
         if not asked:
             time.sleep(0.02)
@@ -581,9 +585,13 @@ priv fn stop_worker(id: str) needs { Machine } fails { Failed } {
     try { std.sys.Fs.write_atomic(std.path.join(folder, "stop"), "")? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
 }
 
-priv fn beating(folder: str) -> bool needs { Machine } {
-    let seen = try std.sys.Fs.stat(std.path.join(folder, "alive"))
-    match seen { .Ok(m) => std.sys.Clock.wall().ns - m.modified.ns < 3_000_000_000, .Err(_) => false }
+/// Whether the worker of this folder is there: it holds a lock as long as it is.
+priv fn worker_there(folder: str) -> bool needs { Machine } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open(std.path.join(folder, "alive"), .Read)
+    let .Some(fd) = move opened else { return false }
+    let got = try std.sys.Fs.lock(fd, .SharedNonBlocking)
+    std.sys.Fs.close_quiet(move fd)
+    match got { .Ok(_) => false, .Err(e) => e.kind is .WouldBlock }
 }
 
 /// Ends the workers used longest ago, so that with the one of `id` at most
@@ -595,7 +603,7 @@ priv fn make_room(id: str, most: u64) needs { Machine } fails { Failed } {
     let open: Vec<(i64, str)> = []
     for d in found {
         let folder = std.path.join(std.path.join(base, d.name), "worker")
-        if d.name == id || !beating(folder) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) { continue }
+        if d.name == id || !worker_there(folder) || (std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) { continue }
         let used = try std.sys.Fs.stat(std.path.join(folder, "used"))
         open.push((match used { .Ok(m) => m.modified.ns, .Err(_) => 0 }, d.name.clone()))
     }
@@ -624,7 +632,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
     let jdk = if ghidra.is_empty() { "" } else { s.java_home()? }
     let python: Vec<str> = if backend == "binja" { s.binja_python()? } else if !ida.is_empty() { [ida.clone(), "-I"] } else { [if own.is_empty() { "python3" } else { own.clone() }, "-I"] }
     let kind = "$backend $ghidra ${std.text.join(python, " ")}"
-    if beating(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
+    if worker_there(folder) && !(std.sys.Fs.exists(std.path.join(folder, "stop")) ?? false) && (file_text(std.path.join(folder, "backend")) ?? "") == kind { return folder }
     make_room(id, set.number(-1.0, "disassembler", "maxOpen", 4.0).to_u64())?
     try {
         std.sys.Fs.make_dir_all(folder)?
@@ -645,7 +653,7 @@ priv fn Shop.start_worker(s: Shop, id: str, program: str) -> str needs { Machine
         }
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot start the worker: ${kind.message()}" }, Failed { why } => fail Failed { why } }
     let until = std.sys.Clock.wall().ns + 15_000_000_000
-    while !beating(folder) {
+    while !worker_there(folder) {
         if std.sys.Clock.wall().ns > until || Halt.asked() { fail Failed { why: "the worker did not start; is Python installed? (${std.text.join(python, " ")})" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
@@ -663,8 +671,11 @@ priv fn ask_worker(id: str, folder: str, mut ask: ExecAsk) -> ExecAnswer needs {
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write: ${kind.message()}" } }
     let reply = std.path.join(folder, "res-$number.json")
     let until = std.sys.Clock.wall().ns + (ask.timeout.to_i64() + 5) * 1_000_000_000
-    while file_text(reply) is .None {
-        if std.sys.Clock.wall().ns > until || Halt.asked() || !beating(folder) {
+    while true {
+        // Looked at first: one that has just ended may have answered before.
+        let there = worker_there(folder)
+        if file_text(reply) is .Some(_) { break }
+        if std.sys.Clock.wall().ns > until || Halt.asked() || !there {
             stop_worker(id)?
             fail Failed { why: "the worker did not answer; it starts afresh next time, without its variables" }
         }

@@ -635,6 +635,21 @@ function scripts(t, disassembler, more = {}) {
   return { s, run, open };
 }
 
+test("a worker is there until its process ends, also while a call keeps Python to itself", async (t) => {
+  const { run, open } = scripts(t, {});
+  await open("prog");
+  await run("prog", "kept = 1");
+  // PyDLL does not let other threads of Python run meanwhile.
+  const long = await run("prog", "import ctypes\nctypes.PyDLL(None).sleep(5)");
+  assert.equal(JSON.parse(long).value, "0", long);
+  assert.equal(JSON.parse(await run("prog", "kept")).value, "1");
+  // One that is gone is not waited for.
+  const from = Date.now();
+  assert.match(await run("prog", "import os\nos._exit(1)"), /did not answer/);
+  assert.ok(Date.now() - from < 30_000);
+  assert.match(await run("prog", "kept"), /NameError/);
+});
+
 test("maxOpen keeps only that many workers, and idleCloseSec ends an idle one", async (t) => {
   const one = scripts(t, { maxOpen: 1 });
   writeFileSync(
