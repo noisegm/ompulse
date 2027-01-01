@@ -24,6 +24,15 @@ pub fn context_offer(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
     out
 }
 
+/// Every function a turn of a talk we keep offers, as the model gets them.
+/// `pad` adds the scratchpad of `chat.external_thinking`.
+pub fn Shop.turn_functions(s: Shop, far: Outside, tracing: bool, pad: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}"
+    // Each one added begins with a comma; with no tools before it, that goes.
+    let from: u64 = if all.starts_with(",") { 1 } else { 0 }
+    intent_offered(tracing, "${all[from..all.len()]}")
+}
+
 /// `checkpoint` or `rewind`, noted as `context` notes a mark or a rewind.
 pub fn Turning.hear_checkpoint(mut t: Turning, name: str, input: str) -> str fails { Failed } {
     let c = given<CheckpointCall>(name, input)?

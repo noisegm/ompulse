@@ -40,7 +40,7 @@ fn shares_of(weights: [u64], total: u64) -> Vec<u64> {
 
 /// Before the first request, estimate the prompt and schemas already in context.
 /// Once the provider reports usage, distribute that total by estimated token share.
-pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
+pub fn Talk.context_parts(t: Talk) -> str needs { Machine, std.sys.Stdio } fails { Failed } {
     if !(t.kept.engine is .Local) { fail Failed { why: "this engine keeps the talk itself, and does not say" } }
     let sizes: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let k = knows_of(t.kept.root)
@@ -49,13 +49,16 @@ pub fn Talk.context_parts(t: Talk) -> str needs { Machine } fails { Failed } {
     let skills: u64 = 0
     for s in t.skills { skills += counter.tokens(s.name) + counter.tokens(s.about) + counter.tokens(s.path) }
     let far = t.shop.outside()?
-    let offered = t.shop.tool_offered(far)
+    let dynamic = t.shop.tool_offered(far).1
+    let root = t.shop.root.clone()
+    let functions = t.shop.turn_functions(far, intent_on(root), knob_on(root, "chat", "external_thinking", false))
     far.close()
     // Count the same functions the model sees, after shell mounting.
-    for x in t.shop.tool_commands_offered(offered.0, offered.1) {
-        let name = text_at(x, "name")
-        let index = if offered.1.contains(name) { 4u64 } else { 3u64 }
-        sizes[index] += counter.tokens(name) + counter.tokens(text_at(x, "description")) + counter.tokens(dig(x, ["inputSchema"]).encode())
+    for x in parts_of(std.json.Value.parse("[$functions]") ?? std.json.Value.Null) {
+        let f = dig(x, ["function"])
+        let name = text_at(f, "name")
+        let index = if dynamic.contains(name) { 4u64 } else { 3u64 }
+        sizes[index] += counter.tokens(name) + counter.tokens(text_at(f, "description")) + counter.tokens(dig(f, ["parameters"]).encode())
     }
     for text in t.messages {
         let m = std.json.Value.parse(text) ?? continue

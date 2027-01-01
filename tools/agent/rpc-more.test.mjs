@@ -32,8 +32,15 @@ test("get_context_breakdown counts the prompt and tools before the first request
   assert.equal(await c.close(), 0, c.errors());
 });
 
-test("context counts the actual wire schema fragments with the local vocabulary", async (t) => {
+for (const optional of [false, true])
+test(`context counts the actual wire schema fragments with the local vocabulary${optional ? " and optional tools" : ""}`, async (t) => {
   const l = await lab(t, [{ say: "done" }]);
+  if (optional) {
+    // Each call says what it is for, and there is a pad to think in.
+    l.env.PI_INTENT_TRACING = "1";
+    mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+    writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ chat: { external_thinking: true } }));
+  }
   const c = rpc(t, l);
   await ready(c);
   const estimate = await c.data("get_context_breakdown");
@@ -53,8 +60,32 @@ test("context counts the actual wire schema fragments with the local vocabulary"
     return b.categories.filter((x) => x.id.endsWith("-tools")).reduce((n, x) => n + x.tokens, 0);
   }
   assert.ok(fragments.length > 0);
+  assert.ok(fragments.includes("context"));
+  assert.equal(fragments.includes("scratchpad"), optional);
+  assert.equal(l.asked[0].body.tools.every((x) => x.function.parameters.properties?.i), optional);
   assert.equal(toolTokens(estimate), fragments.reduce((n, s) => n + Math.ceil(Buffer.byteLength(s) / 4), 0));
   assert.equal(toolTokens(exact), fragments.reduce((n, s) => n + Buffer.byteLength(s), 0));
+  assert.equal(await c.close(), 0, c.errors());
+});
+
+for (const tracing of ["0", "1"])
+test(`a scratchpad offered alone is counted and sent as a valid list, intent ${tracing}`, async (t) => {
+  const l = await lab(t, [{ say: "done" }]);
+  l.env.PI_INTENT_TRACING = tracing;
+  mkdirSync(l.env.AGENT_CONFIG, { recursive: true });
+  writeFileSync(join(l.env.AGENT_CONFIG, "config.json"), JSON.stringify({ chat: { external_thinking: true } }));
+  const c = rpc(t, l, ["--no-tools"]);
+  await ready(c);
+  const b = await c.data("get_context_breakdown");
+  const run = await c.call("prompt", { message: "hello" });
+  await c.wait((f) => f.type === "prompt_result" && f.id === run.id);
+  const tools = l.asked[0].body.tools;
+  assert.deepEqual(tools.map((x) => x.function.name), ["scratchpad"]);
+  const { name, description, parameters } = tools[0].function;
+  assert.equal(
+    b.categories.find((x) => x.id === "built-in-tools").tokens,
+    [name, description, JSON.stringify(parameters)].reduce((n, s) => n + Math.ceil(Buffer.byteLength(s) / 4), 0),
+  );
   assert.equal(await c.close(), 0, c.errors());
 });
 

@@ -578,7 +578,7 @@ pub fn Talk.weigh(t: Talk, v: View) needs { Machine, std.sys.Stdio } fails { Fai
     let sizes: [u64; 5] = [0, 0, 0, 0, 0]
     let names: [str; 5] = ["instructions", "tools", "you", "the model", "what tools answered"]
     let far = Outside.none()
-    sizes[1] = t.shop.functions(far).len()
+    sizes[1] = t.shop.turn_functions(far, intent_on(t.kept.root), knob_on(t.kept.root, "chat", "external_thinking", false)).len()
     far.close()
     for m in t.messages { let k: u64 = match role_of(m) { "system" => 0, "user" => 2, "assistant" => 3, _ => 4 }; sizes[k] += m.len() }
     let sum: u64 = 0

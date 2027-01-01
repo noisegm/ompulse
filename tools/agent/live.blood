@@ -134,7 +134,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     // shown, and its reasoning is off.
     let pad = knob_on(s.root, "chat", "external_thinking", false)
     if pad { me.think = "none" }
-    let tools: str = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}")
+    let tools: str = s.turn_functions(far, tracing, pad)
     let turning = Turning {}
     let reminded = false
     let nudged = false
@@ -166,7 +166,7 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
             append(kept, "${messages[messages.len() - 1]}\n")?
         }
         me.probe(mut probe, messages)
-        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = intent_offered(tracing, "${s.functions(far)}${context_offer(s)}${if pad { SCRATCHPAD } else { "" }}") }
+        if knob_on(s.root, "context", "apply_tool_changes_immediately", false) { tools = s.turn_functions(far, tracing, pad) }
         let _ = ext_emit(m.desk, "turn_start", "{}")?
         let (going, whole) = me.as_begun(mut messages, tools)
         let offered = me.inlined(mut going, whole)
