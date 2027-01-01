@@ -78,13 +78,20 @@ priv fn Talk.bar_lines(t: Talk, branch: str) -> Vec<str> needs { Machine } {
     out
 }
 
-/// Sends the bar where OSC 7501 is read and it is new, to a terminal that knows
-/// ours or when asked for.
-pub fn Talk.tell_bar(t: Talk, surface: str = "") needs { Machine, std.sys.Stdio } {
+/// Whether the terminal reads OSC 7501: one that knows ours, or when asked for.
+pub fn bar_wanted() -> bool needs { Machine, std.sys.Stdio } {
     let status = Addons.noted("program_status")
-    let ours = (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal"
-    if status == "off" || !ours && status != "on" || !std.sys.Stdio.is_tty(2) { return }
-    let lines = t.bar_lines(t.branch_line())
+    status != "off" && (status == "on" || bar_ours()) && std.sys.Stdio.is_tty(2)
+}
+
+priv fn bar_ours() -> bool needs { std.sys.Env } { (std.sys.Env.var("TERM_PROGRAM") ?? "") == "BloodTerminal" }
+
+/// Sends the bar where it is read and it is new. `branch` is what `branch_line`
+/// said, where that is known.
+pub fn Talk.tell_bar(t: Talk, surface: str = "", branch: Option<str> = .None) needs { Machine, std.sys.Stdio } {
+    if !bar_wanted() { return }
+    let ours = bar_ours()
+    let lines = t.bar_lines(branch ?? t.branch_line())
     // Display metadata for the native model chip. Keep the actual model
     // identifier in the normal report for routing and older terminals.
     let window = 0u64

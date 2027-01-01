@@ -64,7 +64,7 @@ pub fn exchanges(name: str) -> Vec<Exchange> needs { Machine } {
     let out: Vec<Exchange> = []
     for l in std.text.lines(std.sys.Fs.read_text(std.path.join(desk_of(name), "turns.jsonl")) ?? "") {
         let read = try std.json.decode<Exchange>(l)
-        if read is .Ok(x) { out.push(x.clone()) }
+        if move read is .Ok(x) { out.push(x) }
     }
     if !out.is_empty() { return out }
     // Chats of 2026-12-23 kept only the questions.
@@ -72,17 +72,49 @@ pub fn exchanges(name: str) -> Vec<Exchange> needs { Machine } {
     out
 }
 
+/// Whether `exchanges` has any, without reading them all.
+pub fn has_exchanges(name: str) -> bool needs { Machine } {
+    let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "turns.jsonl")) ?? ""
+    for l in std.text.lines_views(text) {
+        if (try std.json.decode<Exchange>(l)) is .Ok(_) { return true }
+    }
+    !(std.sys.Fs.read_text(std.path.join(desk_of(name), "asked.jsonl")) ?? "").is_empty()
+}
+
+/// The last of `exchanges`.
+pub fn last_exchange(name: str) -> Option<Exchange> needs { Machine } {
+    let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "turns.jsonl")) ?? ""
+    let all = std.text.lines_views(text)
+    for k in 0..all.len() { if (try std.json.decode<Exchange>(all[all.len() - 1 - k])) is .Ok(x) { return .Some(x.clone()) } }
+    let old = exchanges(name)
+    if old.is_empty() { .None } else { .Some(old[old.len() - 1].clone()) }
+}
+
+/// The other worktrees whose chats count as this folder's. Git is not asked
+/// where its own folder shows that it has none.
+priv fn worktrees_beside(root: str) -> Vec<str> needs { Machine } {
+    let own = std.path.join(root, ".git")
+    if (std.sys.Fs.resolve(root) ?? "") == root && (try std.sys.Fs.stat(own)) is .Ok(s) && s.kind is .Dir {
+        let none = match (try std.sys.Fs.list(std.path.join(own, "worktrees"))) { .Ok(all) => all.is_empty(), .Err(e) => e.kind is .NotFound }
+        if none { return [] }
+    }
+    start_worktrees_of(root)
+}
+
 /// The last chats in this folder, the newest first.
 pub fn earlier(root: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     let all = std.sys.Fs.list(desk_of("")) ?? []
-    let also = start_worktrees_of(root)
+    // Asked for at the first chat of another folder.
+    let also: Option<Vec<str>> = .None
     // Names sort by time.
     for k in 0..all.len() {
         let name = all[all.len() - 1 - k].name.clone()
         if !name.starts_with("chat-") { continue }
         let kept = try kept_of(name)
-        if kept is .Ok(x) && (x.root == root || also.contains(x.root)) && (!exchanges(name).is_empty() || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
+        let .Ok(x) = kept else { continue }
+        if x.root != root && also is .None { also = .Some(worktrees_beside(root)) }
+        if (x.root == root || also is .Some(a) && a.contains(x.root)) && (has_exchanges(name) || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
         if out.len() == 20 { break }
     }
     out

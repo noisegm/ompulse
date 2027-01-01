@@ -15,6 +15,7 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
     let up: u64 = 0
     let found: Option<Picked> = .None
     let _ = try std.sys.Stdio.write_out("\x1b[?25l")
+    let wide: u64 = 0
     while true {
         let words = std.text.split(std.text.lower(line.text), " ")
         let some: Vec<u64> = []
@@ -24,7 +25,8 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
             if has { some.push(k) }
         }
         at = std.num.min(at, if some.is_empty() { 0 } else { some.len() - 1 })
-        let room = columns() - 3
+        wide = columns()
+        let room = wide - 3
         let first = if at >= 12 { at - 11 } else { 0 }
         let rows: Vec<str> = ["$BLUE${plain(first_columns(title, room))}$OFF ${plain(line.text)}"]
         for k in first..std.num.min(some.len(), first + 12) { rows.push("${if k == at { "›" } else { " " }} ${if k == at { "" } else { DIM }}${plain(first_columns(one_line(items[some[k]], 400), room))}$OFF") }
@@ -34,6 +36,8 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
         up = rows.len() - 1
         let bytes = std.bytes.Bytes.new()
         let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)
+        // Without a key only another width makes another picture.
+        while !only && columns() == wide && timed_out(got) { got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true) }
         match got {
             .Ok(n) => if n == 0 { break },
             .Err(e) => if e.kind is .TimedOut { if !only { continue }; found = .Some(Picked { at: if some.is_empty() { 0 } else { some[at] }, key: "" }); break } else { break },
@@ -66,6 +70,8 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
     let _ = try std.sys.Stdio.write_out("\r$back\x1b[J\x1b[?25h")
     found
 }
+
+priv fn timed_out(got: Result<u64, std.sys.IoError>) -> bool { got is .Err(e) && e.kind is .TimedOut }
 
 /// Lets a program have the terminal until it ends.
 pub fn hand_over(run: str, path: str) needs { Machine } fails { Failed } {
@@ -124,8 +130,9 @@ pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
 }
 
 /// The line below the text: what one wants to know before asking.
-pub fn Talk.foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
-    let out = t.own_foot()
+/// `branch` is what `branch_line` said, where that was asked just now.
+pub fn Talk.foot(t: Talk, branch: Option<str> = .None) -> str needs { Machine, std.sys.Tty } {
+    let out = t.own_foot(branch)
     // Once, where the `status` segment does not already hold them.
     let placed = t.set.list("statusLine", "leftSegments").contains("status") || t.set.list("statusLine", "rightSegments").contains("status")
     for x in if placed || (t.set.value("statusLine", "showHookStatus") is .Some(v) && !(v.as_bool() ?? true)) { [] } else { ext_statuses(t.mind.desk) } { out.push("${if out.is_empty() { "" } else { " · " }}$x") }
@@ -173,9 +180,25 @@ pub fn Talk.branch_line(t: Talk) -> str needs { Machine } {
     if where.is_empty() { "" } else { std.text.trim(where[3..where.len()]) }
 }
 
-priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
+/// Whether the line below the text shows what `branch_line` says. omp's own
+/// default line counts a new folder as one change, and asks Git itself.
+priv fn Talk.foot_shares(t: Talk) -> bool needs { Machine } {
+    if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return false }
+    status_chosen(t.set) || !native_omp()
+}
+
+/// The bar and then the line below the text, of one look at the repository
+/// where they show the same.
+pub fn Talk.bar_and_foot(t: Talk, surface: str) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } {
+    let bar = bar_wanted()
+    let shares = t.foot_shares()
+    let branch: Option<str> = if bar || shares { .Some(t.branch_line()) } else { .None }
+    if bar { t.tell_bar(surface, branch) }
+    t.foot(if shares { branch } else { .None })
+}
+
+priv fn Talk.own_foot(t: Talk, branch: Option<str>) -> str needs { Machine, std.sys.Tty } {
     if t.set.value("chat", "status") is .Some(v) && v.as_bool() is .Some(on) && !on { return "" }
-    let where = t.branch_and_changes()
     // The chosen line leaves what running jobs say at its end.
     let rate: str = if t.set.yes("composer", "tokenRate") && t.tokens().3 > 0 { " · ${t.tokens().3} tok/s" } else { "" }
     // Reserve room for the active goal before paths or custom segments
@@ -184,12 +207,13 @@ priv fn Talk.own_foot(t: Talk) -> str needs { Machine, std.sys.Tty } {
     if status_chosen(t.set) {
         let room = std.num.max(columns(), 20) - 9
         let used = std.text.str_width(goal)
-        return "$goal${t.status_line(t.branch_line(), room - std.num.min(room, used))}$rate${t.running()}"
+        return "$goal${t.status_line(branch ?? t.branch_line(), room - std.num.min(room, used))}$rate${t.running()}"
     }
     let full = if t.mind.room > 0 && t.mind.used() > 0 { " · ${tone(t.context_token(), "")}${t.mind.used() * 100 / t.mind.room}% of memory$TONE_END" } else { "" }
     let cost = t.paid()
     let model: str = if t.needs_login { "No model connected" } else if t.kept.model.is_empty() { "own model" } else { t.kept.model.clone() }
     let place: str = std.path.file_name(t.kept.root) ?? "/"
+    let where = match branch { .Some(b) => if b.is_empty() { "" } else { " · $b" }, .None => t.branch_and_changes() }
     if !where.is_empty() { let said = std.text.trim(where[3..where.len()]); where = " · ${tone(git_token(said), "")}$said$TONE_END" }
     "$goal${tone(STATUS_LINE_MODEL, "")}$model$TONE_END · ${tone(STATUS_LINE_PATH, "")}$place$TONE_END$where$full${if cost > 0.0 { " · ${tone(STATUS_LINE_COST, "")}$$${std.text.fmt_f64_fixed(cost, 2)}$TONE_END" } else { "" }}${if t.shop.looking { " · plan mode" } else { "" }}$rate${t.running()}"
 }

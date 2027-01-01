@@ -75,6 +75,12 @@ priv struct Gu {
     after: GuPicture = GuPicture {}
     binary: bool = false
     graphics: str = ""
+    /// The selection moved and its difference is still to be read.
+    due: bool = false
+    /// The difference as it was painted last, and what that depended on besides
+    /// `rows` and the pictures, which only `open_diff` changes.
+    painted: Vec<(str, u64)> = []
+    painted_for: Option<(u64, u64, bool, str)> = .None
 }
 
 priv const GU_VIEWS: [str; 4] = ["split", "inline", "hunk", "file"]
@@ -153,8 +159,8 @@ priv fn Gu.load(mut g: Gu) needs { Machine } fails { Failed } {
             let y = entry[1..2].clone()
             let path = entry[3..entry.len()].clone()
             if x == "?" {
-                let added = std.text.lines(std.sys.Fs.read_text(std.path.join(g.root, path)) ?? "").len()
-                g.files.push(GuFile { path, mark: "?", added })
+                // Git does not count its lines; `open_diff` does, for the one shown.
+                g.files.push(GuFile { path, mark: "?" })
                 continue
             }
             if x != " " { g.files.push(GuFile { path: path.clone(), mark: x, staged: true }) }
@@ -250,6 +256,8 @@ priv fn gu_start(head: str, mark: str) -> u64 {
 }
 
 priv fn Gu.open_diff(mut g: Gu) needs { Machine } fails { Failed } {
+    g.due = false
+    g.painted_for = .None
     g.diff = GuDiff {}
     g.rows = []
     g.picked_from = .None
@@ -258,6 +266,7 @@ priv fn Gu.open_diff(mut g: Gu) needs { Machine } fails { Failed } {
     g.after = GuPicture {}
     let k = g.file_at() ?? return
     let path = g.files[k].path.clone()
+    if g.rev.is_empty() && g.files[k].mark == "?" { g.files[k].added = std.text.lines(std.sys.Fs.read_text(std.path.join(g.root, path)) ?? "").len() }
     if gu_picture_path(path) {
         g.binary = true
         let new = g.files[k].mark == "?"
@@ -390,6 +399,16 @@ priv fn Gu.screen_diff(g: Gu, wide: u64) -> Vec<(str, u64)> {
     out
 }
 
+/// Paints the difference if it, its path, the view or the width changed. Moving
+/// through it only moves the window on what is painted.
+priv fn gu_paint(mut g: Gu, wide: u64) {
+    let path: str = match g.file_at() { .Some(f) => g.files[f].path.clone(), .None => "" }
+    let now: Option<(u64, u64, bool, str)> = .Some((wide, g.view, g.wrap, path))
+    if g.painted_for == now { return }
+    g.painted = g.screen_diff(wide)
+    g.painted_for = now
+}
+
 /// A button: its words, marked, and where a click on it goes.
 priv fn Gu.button(mut g: Gu, row: u64, from: u64, words: str, key: str) -> str {
     g.spots.push(GuSpot { row, from, to: from + std.text.str_width(words), key: key.clone() })
@@ -428,9 +447,10 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
         let mark: str = if k == g.chosen { "▎" } else { " " }
         match item.file {
             .Some(f) => {
-                let counts = "+${g.files[f].added}${if g.files[f].removed > 0 { " −${g.files[f].removed}" } else { "" }} "
+                // A new file has no counts here, and its name the room of them.
+                let counts: str = if g.files[f].mark == "?" { "" } else { "+${g.files[f].added}${if g.files[f].removed > 0 { " −${g.files[f].removed}" } else { "" }} " }
                 let room_left = if wide > std.text.str_width(counts) + 1 { wide - std.text.str_width(counts) - 1 } else { 1 }
-                out.push("$mark${gu_fit(item.text, room_left)}${if g.files[f].mark == "?" { gu_fit("", std.text.str_width(counts)) } else { counts }}")
+                out.push("$mark${gu_fit(item.text, room_left)}$counts")
                 g.spots.push(GuSpot { row, from: left, to: left + wide, key: "\x01$k" })
             },
             .None => {
@@ -466,7 +486,7 @@ priv fn Gu.side(mut g: Gu, wide: u64, tall: u64, left: u64) -> Vec<str> {
     out
 }
 
-priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
+fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
     g.spots = []
     let cols = std.num.max(columns, 60)
     let side = std.num.clamp(cols / 3, 30, 40)
@@ -489,19 +509,19 @@ priv fn Gu.draw(mut g: Gu, columns: u64, tall: u64) -> str {
     if g.help {
         for l in GU_KEYS { left.push(gu_fit(l, wide)) }
     } else {
-        let all = g.screen_diff(wide - 1)
+        gu_paint(mut g, wide - 1)
         g.shown_rows = body
         // The row the keys act on stays in sight.
         let at: u64 = 0
-        for n in 0..all.len() { if all[n].1 <= g.cursor { at = n } }
+        for n in 0..g.painted.len() { if g.painted[n].1 <= g.cursor { at = n } }
         if at < g.scroll { g.scroll = at }
         if at >= g.scroll + body { g.scroll = at - body + 1 }
         let low = match g.picked_from { .Some(p) => std.num.min(p, g.cursor), .None => g.cursor }
         let high = match g.picked_from { .Some(p) => std.num.max(p, g.cursor), .None => g.cursor }
-        for n in g.scroll..std.num.min(all.len(), g.scroll + body) {
-            let row = all[n].1
+        for n in g.scroll..std.num.min(g.painted.len(), g.scroll + body) {
+            let row = g.painted[n].1
             let mark: str = if g.in_diff && row >= low && row <= high { "▌" } else { " " }
-            let line = all[n].0.clone()
+            let line = g.painted[n].0.clone()
             if g.view == 2 && g.rows[row].kind == 3 && g.rev.is_empty() && k.is_some() {
                 let words: str = if g.files[k ?? 0].staged { "[Unstage Hunk]" } else { "[Stage Hunk]" }
                 let taken = std.text.str_width(words) + 18
@@ -616,7 +636,7 @@ priv fn Gu.row_of(g: Gu, path: str, staged: bool) -> Option<u64> {
 
 /// Reads the files again and stays with the chosen one, which may have gone to
 /// the other section; if it has gone altogether, the next file is shown.
-priv fn Gu.again(mut g: Gu) needs { Machine } fails { Failed } {
+fn Gu.again(mut g: Gu) needs { Machine } fails { Failed } {
     let k = g.file_at()
     let path: str = match k { .Some(f) => g.files[f].path.clone(), .None => "" }
     let staged = match k { .Some(f) => g.files[f].staged, .None => false }
@@ -774,7 +794,24 @@ priv fn Gu.move_list(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
         if g.items[k].file.is_some() || !g.items[k].folder.is_empty() { break }
     }
     g.chosen = k
-    g.open_diff()?
+    g.due = true
+}
+
+/// The keys that were read at once, then the difference of where they led. Keys
+/// that only move through the list leave it for the last of them; any other
+/// finds the difference of its file. False ends the program.
+priv fn gu_press_all(mut g: Gu, text: str) -> bool needs { Machine } {
+    for one in gu_keys(text) {
+        let key = if one.starts_with("\x1b[<") { g.clicked(one) } else { one.clone() }
+        if key.is_empty() { continue }
+        let moves = one_of(["\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB"], key) && !g.in_diff && !g.help && g.field == 0
+        // What went wrong here is said no longer once another key is taken.
+        if g.due && !moves { let _ = try g.open_diff() }
+        let done = try g.press(key)
+        match done { .Ok(more) => if !more { return false }, .Err(e) => g.note = e.why.clone() }
+    }
+    if g.due && (try g.open_diff()) is .Err(e) { g.note = e.why.clone() }
+    true
 }
 
 priv fn Gu.next_change(mut g: Gu, down: bool) needs { Machine } fails { Failed } {
@@ -985,22 +1022,24 @@ priv fn gu_live(mut g: Gu) needs { Machine, std.sys.Stdio, std.sys.Tty, std.os.L
     try {
         std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J")?
         let ascii = knob_word("", "chat", "symbolPreset", "unicode") == "ascii"
+        let size: (u64, u64) = (0, 0)
+        let still = false
         while true {
-            let drawn = g.draw(columns(), screen_rows())
-            std.sys.Stdio.write_out(in_kept_theme(if ascii { ascii_marks(drawn) } else { drawn }))?
+            // Without a key the screen is drawn again only when its size changed.
+            let now = (columns(), screen_rows())
+            if !still || now != size {
+                size = now
+                let drawn = g.draw(now.0, now.1)
+                std.sys.Stdio.write_out(in_kept_theme(if ascii { ascii_marks(drawn) } else { drawn }))?
+            }
+            still = false
             let bytes = std.bytes.Bytes.new()
-            // Without a key the screen is drawn again, as after it changed size.
             let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, 1_000_000_000, true)
             match got {
                 .Ok(n) => if n == 0 { break },
-                .Err(e) => if e.kind is .TimedOut { continue } else { break },
+                .Err(e) => if e.kind is .TimedOut { still = true; continue } else { break },
             }
-            for one in gu_keys(std.text.from_utf8_lossy(bytes.view_of())) {
-                let key = if one.starts_with("\x1b[<") { g.clicked(one) } else { one.clone() }
-                if key.is_empty() { continue }
-                let done = try g.press(key)
-                match done { .Ok(more) => if !more { return }, .Err(e) => g.note = e.why.clone() }
-            }
+            if !gu_press_all(mut g, std.text.from_utf8_lossy(bytes.view_of())) { return }
         }
     } catch { std.sys.IoError { kind, .. } => fail Failed { why: "the terminal: ${kind.message()}" } }
 }

@@ -70,7 +70,14 @@ pub struct Full {
     below: Vec<str> = []
     /// The bytes of a key, and the action of omp it stands for.
     pub keys: Vec<(str, str)> = []
+    /// What `rows` were laid out from; none when they must be made anew.
+    made_of: Option<FullKey> = .None
 }
+
+/// All that the rows of the talk depend on. A log that was replaced has another
+/// inode, and one written to another length or time.
+@derive(Eq)
+priv struct FullKey { len: u64, modified: i64, inode: u64, cols: u64, cards: bool, thoughts: bool, folded: bool }
 
 /// The actions of the window, with the chords they have without a word from
 /// the person.
@@ -129,25 +136,52 @@ pub fn Full.note_down(f: Full, text: str) needs { std.sys.Fs } {
 
 /// The written talk as rows no wider than `cols`.
 pub fn Full.laid(f: Full, cols: u64) -> Vec<str> needs { std.sys.Fs } {
-    let all = file_text(f.log) ?? ""
-    let shown = shown_of(all, f.cards, f.thoughts, f.folded)
+    let shown = shown_of(file_text(f.log) ?? "", f.cards, f.thoughts, f.folded)
+    full_rows(shown, std.num.max(cols, 8))
+}
+
+/// Lays the talk out again only if it, the width or what is folded changed.
+/// Whoever puts other rows in `rows` calls `forget`.
+pub fn Full.refresh(mut f: Full, cols: u64) needs { std.sys.Fs } {
+    // Taken before the log is read: what is written in between is laid out next.
+    let now: Option<FullKey> = match (try std.sys.Fs.stat(f.log)) {
+        .Ok(s) => .Some(FullKey { len: s.len, modified: s.modified.ns, inode: s.inode, cols, cards: f.cards, thoughts: f.thoughts, folded: f.folded }),
+        .Err(_) => .None,
+    }
+    if now.is_some() && now == f.made_of { return }
+    f.rows = f.laid(cols)
+    f.made_of = now
+}
+
+/// The rows may be of another width or talk: the next frame makes them anew.
+pub fn Full.forget(mut f: Full) { f.made_of = .None }
+
+priv fn full_rows(shown: str, cols: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for raw in std.text.split(shown, "\n") {
-        wrapped(std.text.trim_matches(raw, "\r"), std.num.max(cols, 8), mut out)
+    let b: [u8] = shown
+    let from: u64 = 0
+    for k in 0..b.len() + 1 {
+        if k < b.len() && b[k] != 10 { continue }
+        let to = k
+        while from < to && b[from] == 13 { from += 1 }
+        while to > from && b[to - 1] == 13 { to -= 1 }
+        wrapped(shown[from..to], cols, mut out)
+        from = k + 1
     }
     while out.len() > 0 && bare(out[out.len() - 1]).is_empty() { let _ = try out.pop() }
     out
 }
 
 priv fn shown_of(all: str, cards: bool, thoughts: bool, folded: bool) -> str {
+    let bytes: [u8] = all
     let out: str = ""
     let keep = true
     let from: u64 = 0
     // Folding is of the latest `/btw` alone.
     let last = all.len()
-    for k in 0..all.len() { if all.byte(k) == 25 { last = k } }
-    for k in 0..all.len() {
-        let b = all.byte(k)
+    for k in 0..bytes.len() { if bytes[k] == 25 { last = k } }
+    for k in 0..bytes.len() {
+        let b = bytes[k]
         if b != 25 && b != 26 && (b < 28 || b > 31) { continue }
         if keep { out.push(all[from..k]) }
         keep = if b == 30 { !cards } else if b == 31 { cards } else if b == 28 { thoughts } else if b == 25 { folded && k == last } else if b == 26 { !(folded && k > last) } else { true }
@@ -185,27 +219,36 @@ pub fn char_end(text: str, k: u64) -> u64 {
 
 /// Breaks a line with colours into rows, each with the colour it starts in.
 priv fn wrapped(line: str, cols: u64, mut out: Vec<str>) {
+    let bytes: [u8] = line
     let row: str = ""
     let colour: str = ""
     let used: u64 = 0
     let k: u64 = 0
-    while k < line.len() {
-        if line.byte(k) == 27 {
+    while k < bytes.len() {
+        if bytes[k] == 27 {
             let j = escape_end(line, k)
-            let seq = line[k..j].clone()
-            if seq.ends_with("m") { if seq == "\u{1b}[0m" || seq == "\u{1b}[m" { colour = "" } else { colour.push(seq) } }
-            row.push(seq)
+            if bytes[j - 1] == 109 { if line[k..j] == "\u{1b}[0m" || line[k..j] == "\u{1b}[m" { colour = "" } else { colour.push(line[k..j]) } }
+            row.push(line[k..j])
             k = j
             continue
         }
-        let j = char_end(line, k)
-        let wide = std.text.str_width(line[k..j])
-        if used + wide > cols { out.push("$row\u{1b}[0m"); row = colour.clone(); used = 0 }
+        let j = k
+        // Plain letters have one column each and are taken together.
+        while j < bytes.len() && bytes[j] >= 32 && bytes[j] < 127 { j += 1 }
+        let plainly = j > k
+        if !plainly { j = char_end(line, k) }
+        let wide = if plainly { 1 } else { std.text.str_width(line[k..j]) }
+        if used + wide > cols { row.push("\u{1b}[0m"); out.push(row); row = colour.clone(); used = 0 }
+        if plainly {
+            j = std.num.min(j, k + cols - used)
+            wide = j - k
+        }
         row.push(line[k..j])
         used += wide
         k = j
     }
-    out.push("$row\u{1b}[0m")
+    row.push("\u{1b}[0m")
+    out.push(row)
 }
 
 /// The part of a row between two columns, without its colours.
@@ -282,7 +325,7 @@ priv fn Full.tagged(mut f: Full, r: u64) -> str {
 pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, col: u64) -> str needs { std.sys.Fs } {
     f.cols = cols
     f.below = [p.clone() for p in prompt]
-    f.rows = f.laid(cols - 1)
+    f.refresh(cols - 1)
     f.high = if high > prompt.len() { high - prompt.len() } else { 1 }
     let most_up = if f.rows.len() > f.high { f.rows.len() - f.high } else { 0 }
     f.up = std.num.min(f.up, most_up)
@@ -307,10 +350,10 @@ pub fn Full.frame(mut f: Full, cols: u64, high: u64, prompt: [str], row: u64, co
 pub fn Full.follow(mut f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
     f.up = 0
     f.marked = false
-    let rows = f.laid(cols - 1)
+    f.refresh(cols - 1)
     let out: str = "\u{1b}[H\u{1b}[2J"
-    let from = if rows.len() + 1 > high { rows.len() + 1 - high } else { 0 }
-    for k in from..rows.len() { out.push("${rows[k]}\r\n") }
+    let from = if f.rows.len() + 1 > high { f.rows.len() + 1 - high } else { 0 }
+    for k in from..f.rows.len() { out.push("${f.rows[k]}\r\n") }
     out
 }
 
@@ -532,10 +575,10 @@ pub fn Full.take(mut f: Full, typed: [u8], mut note: str) -> Vec<u8> needs { std
             "app.transcript.selectLineEnd" => f.select(0, 100_000),
             "app.transcript.clearSelection" => f.marked = false,
             "app.links.hint" => { f.hinting = true; note = "a letter opens its link; the same key lists all, Esc leaves" },
-            "app.tools.expand" => f.cards = !f.cards,
-            "app.thinking.toggle" => f.thoughts = !f.thoughts,
+            "app.tools.expand" => { f.cards = !f.cards; f.forget() },
+            "app.thinking.toggle" => { f.thoughts = !f.thoughts; f.forget() },
             // With no side answer the key is the prompt's.
-            "app.btw.fold" => if (file_text(f.log) ?? "").contains(BTW_FOLDED) { f.folded = !f.folded } else { rest.push(key) },
+            "app.btw.fold" => if (file_text(f.log) ?? "").contains(BTW_FOLDED) { f.folded = !f.folded; f.forget() } else { rest.push(key) },
             // With nothing marked the key is the prompt's.
             "app.transcript.copySelection" => if f.marked { note = f.yank() } else { rest.push(key) },
             _ => rest.push(key),
