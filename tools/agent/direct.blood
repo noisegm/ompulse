@@ -80,7 +80,9 @@ pub fn Mind.ask_direct(m: Mind, c: Choice, body: str, key: str) -> Option<Direct
     let head_file = std.path.join(m.desk, "response.headers")
     let _ = try std.sys.Fs.remove(head_file)
     // curl also says best why nobody is there.
-    let sock = dialled("127.0.0.1", port) ?? return .None
+    // By name, IPv6 is tried first, as curl does.
+    let six: Option<i32> = if std.text.lower(host).starts_with("localhost") { dialled("::1", port) } else { .None }
+    let sock = six ?? dialled("127.0.0.1", port) ?? return .None
     let now = std.sys.Clock.wall().ns
     let d = Direct {
         sock, raw: std.bytes.Bytes.new(), got: std.bytes.Bytes.new(), head_file, began: now, heard_at: now
@@ -124,6 +126,8 @@ priv fn Direct.late(mut d: Direct) -> bool needs { std.sys.Clock } {
 pub fn Direct.line(mut d: Direct, mut v: View, by: i64) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
+        // A held frame of the dock is shown in time, however the lines come.
+        let wait = v.frame_wait(80_000_000)?
         if first_line(mut d.got, mut seen) is .Some(line) { return .Some(line) }
         if d.ended {
             if d.got.len() > 0 { return .Some(rest_of(mut d.got)) }
@@ -137,7 +141,7 @@ pub fn Direct.line(mut d: Direct, mut v: View, by: i64) -> Option<str> needs { M
         match came(d.sock, mut d.raw) {
             .Some => { d.heard_at = std.sys.Clock.wall().ns; d.unpack(false) },
             .End => d.unpack(true),
-            .Nothing => direct_wait(d.sock, std.os.POLLIN, 80),
+            .Nothing => direct_wait(d.sock, std.os.POLLIN, (wait / 1_000_000).to_i32()),
         }
     }
     .None

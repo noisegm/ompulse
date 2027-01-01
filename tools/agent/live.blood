@@ -41,6 +41,8 @@ pub struct Answer {
     start_unheard: Vec<str> = []
     /// How much of it extensions were told of, and loops were looked for in.
     start_told: u64 = 0
+    /// They hear `message_update`, as it was when the first piece came.
+    start_updates: bool = false
     start_looked: u64 = 0
     /// The call that was stopped while being written, and why.
     stopped: Option<(str, str)> = .None
@@ -494,7 +496,8 @@ pub fn while_waiting(came: u64, mut v: View, by: i64, deadline: i64) -> bool nee
     if Halt.asked() { return false }
     if deadline > 0 && std.sys.Clock.wall().ns > deadline { fail Failed { why: LATE.clone() } }
     if by > 0 && came == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
-    Person.attend()
+    // A question stops all else, so what is held is shown before it.
+    if !v.frames.pending { Person.attend() }
     v.start_beat()
     v.tick()?
     v.scrolls()?
@@ -509,9 +512,11 @@ pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View
 pub fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View, by: i64, deadline: i64 = 0) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
+        // A held frame of the dock is shown in time, however the lines come.
+        let wait = v.frame_wait(80_000_000)?
         if first_line(mut got, mut seen) is .Some(line) { return .Some(line) }
         if !while_waiting(got.len(), mut v, by, deadline)? { return .None }
-        let n = try child.read_stdout_within(mut got, 80_000_000)
+        let n = try child.read_stdout_within(mut got, wait)
         match n {
             .Ok(k) => if k == 0 {
                 if got.len() == 0 { return .None }
@@ -599,6 +604,8 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
         m.note_headroom(c, keys[k])
         let wait = m.asked_to_wait()
         ext_responded(m.desk)?
+        // What they made of the last pieces, which did not wait for them.
+        if ext_hears(m.desk, "message_update") { ext_drain(m.desk)? }
         match got {
             .Ok(got) => {
                 let a = got
@@ -664,6 +671,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<S
     let e = Ear { tongue: c.place.tongue, native: c.place.native }
     let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
     let direct = m.ask_direct(c, body, key)
+    v.paced = true
     let heard = match direct {
         .Some(asked) => {
             let d = asked
@@ -673,6 +681,7 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<S
         },
         .None => try m.hear_curl(c, body, key, dialect, look, mut a, mut e, mut v),
     }
+    v.paced = false
     v.rest()?
     let other = heard?
     if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
@@ -766,10 +775,14 @@ pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bo
     // It made up a result: nothing after that is its own.
     if m.how.inband.fabricated && inband_made_up(dialect, a.said) is .Some(_) { a.whole = true }
     if heard && a.said.len() > a.start_told {
-        let delta: str = a.said[a.start_told..a.said.len()].clone()
-        let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
-        if a.start_told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
-        ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
+        let first = a.start_told == 0
+        if first { a.start_updates = ext_hears(m.desk, "message_update") }
+        // The whole of it so far is written out only for somebody.
+        if first || a.start_updates {
+            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
+            if first { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
+            if a.start_updates { ext_tell_heard(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(a.said[a.start_told..a.said.len()])}}}", mut v)? }
+        }
         a.start_told = a.said.len()
     }
     let c = m.how.circles

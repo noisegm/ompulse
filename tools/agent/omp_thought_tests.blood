@@ -1,0 +1,71 @@
+namespace agent
+
+// A thought of omp is laid out when it is shown, not for each of its deltas.
+
+priv fn thought_lines(pieces: [str], end: str) -> str {
+    let all: Vec<str> = ["{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":${std.json.encode(p)}}}" for p in pieces]
+    if !end.is_empty() { all.push(end.clone()) }
+    "${std.text.join(all, "\n")}\n"
+}
+
+/// All that the dock was sent, and the blocks as they stay, for one run of
+/// omp that said `lines`.
+priv fn heard_from(lines: str, lazy: bool) -> (str, str, u64) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Stdio.CaptureControl } fails { Failed, std.sys.IoError } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let dir = std.test.TempDir.with_prefix("omp")?
+    defer dir.close()?
+    let file = dir.join("lines")?
+    std.sys.Fs.write_atomic(file, lines)?
+    let veil = Veil { off: false, key: [1u8, 2u8, 3u8] }
+    veil.learn("zebra-crossing-at-dawn", "")
+    let v = View { screen: true, thoughts: true, dock_seq: 1, omp_results: true }
+    let turn = Turn { said: "", talk: "", cost: 0.0 }
+    let stream = OmpStream { turn: 3, lazy }
+    let child = start(std.sys.argv_command(["/bin/cat", file]), .Null)?
+    let from = std.perf.heap_allocs()
+    let _ = try hear_omp(mut child, mut turn, mut v, 0, mut stream, "", veil)
+    stream.show_thought(mut v, veil)
+    let allocs = std.perf.heap_allocs() - from
+    child.abort()
+    (std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()), std.json.encode(v.events), allocs)
+}
+
+test "a thought laid out per frame gives the dock the same frames as one laid out per delta" {
+    let fence = ["Look at ", "the cod", "e:\n\n``", "`js\nlet a = 1\n", "``", "`\n<!--", " -->\nThe word is zeb", "ra-crossing-", "at-dawn", " and zebra-cr"]
+    let done = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Yes\"}]}}"
+    let closed = "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_end\"}}\n{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"delta\":\"again\"}}\n$done"
+    let answered = "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"Yes\"}}\n$done"
+    let called = "{\"type\":\"tool_execution_start\",\"toolCallId\":\"a\",\"toolName\":\"bash\",\"args\":{\"command\":\"ls\"}}\n$done"
+    let secret = "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"redacted\":true}}\n$done"
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        // The last one stops in the middle of the thought.
+        for end in [done, closed, answered, called, secret, ""] {
+            provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                std.sys.Clock.Test.advance(std.time.millis(1000))
+                let old = heard_from(thought_lines(fence, end), false)?
+                let new = heard_from(thought_lines(fence, end), true)?
+                assert new.1 == old.1
+                assert new.0 == old.0
+                assert !new.0.contains("zebra-crossing") && !new.1.contains("zebra-crossing")
+                if end.is_empty() { assert new.1.contains("The word is") && new.1.contains("let a = 1") }
+            }
+        }
+    }
+}
+
+test "deltas that share a frame share the work of laying the thought out" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        for n in [100u64, 400u64] {
+            let old = ("", "", 0u64)
+            let new = ("", "", 0u64)
+            provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                std.sys.Clock.Test.advance(std.time.millis(1000))
+                let lines = thought_lines(["a line of ${k}\n" for k in 0..n], "")
+                old = heard_from(lines, false)?
+                new = heard_from(lines, true)?
+            }
+            std.sys.Stdio.eprintln("THOUGHT deltas=$n allocs ${old.2} -> ${new.2}")
+            assert new.1 == old.1 && new.2 * 2 < old.2
+        }
+    }
+}

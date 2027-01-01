@@ -1,0 +1,85 @@
+namespace agent
+
+// What a module's program is told while an answer streams in. A few words of
+// shell stand for it.
+
+priv fn hosted_by(script: str, file: str) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", script.clone(), "sh", file.clone()] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+priv fn mind_at(desk: str) -> Mind { Mind { engine: .Local, model: "m", url: "", rules: "", desk: desk.clone(), me: "" } }
+
+priv fn hears(desk: str, names: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(desk, "ext.json"), "{\"handlers\":[$names]}")? }
+
+/// Passes on `pieces` as the chat does, and what the program read of it.
+priv fn ext_pieces_told(desk: str, heard: bool, pieces: [str]) -> Vec<std.json.Value> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed, std.sys.IoError } {
+    let file = std.path.join(desk, "told")
+    let _ = try std.sys.Fs.remove(file)
+    assert Addons.start(hosted_by("while IFS= read -r l; do printf '%s\\n' \"$$l\" >>\"$$1\"; echo '{\"done\":0}'; done; echo end >>\"$$1\"", file)).is_empty()
+    let m = mind_at(desk)
+    let a = Answer {}
+    let e = Ear { tongue: .Chat }
+    let v = View { screen: false, mute: true }
+    for p in pieces { m.start_take(mut a, mut e, "{\"choices\":[{\"delta\":{\"content\":${std.json.encode(p)}}}]}", heard, "", .None, mut v)? }
+    let _ = Addons.send("last")
+    for _ in 0..400 {
+        if (file_text(file) ?? "").contains("last\n") { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    Addons.stop()
+    [std.json.Value.parse(l) ?? std.json.Value.Null for l in std.text.lines(file_text(file) ?? "") if l.starts_with("{")]
+}
+
+test "modules hear an answer's start once, and its pieces with the whole so far only if they listen" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ext")?
+        defer dir.close()?
+        let desk = dir.path().clone()
+        let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+        defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+        provide { Addons.Held(host) } {
+            hears(desk, "\"message_start\",\"message_update\"")?
+            let all = ext_pieces_told(desk, true, ["a \"", "é\n", "c"])?
+            assert std.text.join([text_at(x, "name") for x in all], " ") == "message_start message_update message_update message_update"
+            assert text_at(dig(all[2], ["event", "assistantMessageEvent"]), "delta") == "é\n"
+            assert dig(all[2], ["event", "message"]).encode() == "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"a \\\"é\\n\"}]}"
+            assert dig(all[3], ["event", "message"]).encode().contains("a \\\"é\\nc")
+            hears(desk, "\"message_start\"")?
+            let start = ext_pieces_told(desk, true, ["a", "b", "c"])?
+            assert start.len() == 1 && text_at(start[0], "name") == "message_start" && dig(start[0], ["event", "message"]).encode().contains("\"text\":\"a\"")
+            hears(desk, "\"message_update\"")?
+            let rest = ext_pieces_told(desk, true, ["a", "b"])?
+            assert rest.len() == 2 && text_at(rest[0], "name") == "message_update" && text_at(dig(rest[1], ["event", "assistantMessageEvent"]), "delta") == "b"
+            hears(desk, "\"tool_call\"")?
+            assert ext_pieces_told(desk, false, ["a", "b"])?.is_empty()
+        }
+    }
+}
+
+test "what a module answers to the pieces is taken in, however many there are" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody } {
+        let dir = std.test.TempDir.with_prefix("ext")?
+        defer dir.close()?
+        let desk = dir.path().clone()
+        let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+        defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+        provide { Addons.Held(host) } {
+            hears(desk, "\"message_update\"")?
+            assert Addons.start(hosted_by("exec /usr/bin/awk '{ print \"{\\\"alive\\\":\\\"x.js\\\"}\"; if (/the end/) print \"{\\\"do\\\":\\\"later\\\",\\\"what\\\":\\\"abort\\\"}\"; print \"{\\\"done\\\":0}\"; fflush() }'", "")).is_empty()
+            let long = std.text.repeat("x", 4_000)
+            let v = docked()
+            let from = std.sys.Clock.wall().ns
+            for k in 0..1000 { ext_tell_heard(desk, "message_update", "{\"text\":\"$long\"}", mut v)? }
+            let took = (std.sys.Clock.wall().ns - from) / 1_000_000
+            ext_tell_heard(desk, "message_update", "{\"text\":\"the end\"}", mut v)?
+            for _ in 0..400 { if Addons.noted("abort") == "yes" { break }; ext_drain(desk)? }
+            assert Addons.noted("abort") == "yes"
+            let old_from = std.sys.Clock.wall().ns
+            for k in 0..1000 { ext_tell(desk, "message_update", "{\"text\":\"$long\"}")? }
+            std.sys.Stdio.eprintln("EXT 1000 pieces: waiting ${(std.sys.Clock.wall().ns - old_from) / 1_000_000} ms, not waiting $took ms")
+            Addons.stop()
+        }
+    }
+}
