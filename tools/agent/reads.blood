@@ -13,6 +13,15 @@ priv const PAPERS: [str; 7] = ["doc", "docx", "rtf", "odt", "html", "htm", "weba
 priv const ARCHIVES: [str; 9] = ["zip", "jar", "war", "ear", "apk", "tar", "tgz", "gz", "whl"]
 priv const TABLES: [str; 3] = ["db", "sqlite", "sqlite3"]
 
+/// Only plain text candidates can skip the general reader's format and directory probes.
+pub fn plain_candidate(path: str) -> bool {
+    if path.contains(":") || path.contains(";") || path.contains("?") || path.contains(".so.") { return false }
+    let kind = ending(path)
+    !kind.is_empty() && !one_of(PICTURES, kind) && media_kind(path).is_empty() &&
+        !one_of(PAPERS, kind) && !one_of(ARCHIVES, kind) && !one_of(TABLES, kind) &&
+        !one_of(["pdf", "pptx", "xlsx", "so", "o", "dylib", "exe", "dll", "sys", "efi", "bin", "out", "elf"], kind)
+}
+
 /// A file, or part of one, as text for the model. Everything runs inside the
 /// limits, so this reaches nothing a command could not.
 pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed } {

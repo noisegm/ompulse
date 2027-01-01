@@ -341,6 +341,13 @@ pub fn Shop.run(s: Shop, words: [str], seconds: u64, terminal: bool = false, kee
 /// The program with its limits around it, and around those a terminal if it
 /// wants one: inside, it could open the terminals of others.
 pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command needs { Machine } {
+    let unused = ""
+    s.confined_command(words, terminal, false, mut unused)
+}
+
+/// A reusable child is valid only under the identical sandbox, working directory
+/// and environment. Derive the identity from the actual launch arguments.
+pub fn Shop.confined_command(s: Shop, words: [str], terminal: bool, remember: bool, mut identity: str) -> std.sys.Command needs { Machine } {
     let home = std.sys.Env.var("HOME") ?? ""
     let shut = s.closed()
     let all: Vec<str> = []
@@ -387,6 +394,7 @@ pub fn Shop.confined(s: Shop, words: [str], terminal: bool) -> std.sys.Command n
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
     for v in shop_variables(s.scratch) { env.push(v.clone()) }
+    if remember { identity = "${std.json.encode(all)}${std.json.encode(env)}" }
     cmd.env = .Some(env)
     cmd
 }
