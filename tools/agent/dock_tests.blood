@@ -1,0 +1,79 @@
+namespace agent
+
+// What the dock reads again several times a second.
+
+priv fn every_line(path: str, most: u64) -> Vec<str> needs { std.sys.Fs } {
+    let all = std.text.lines(std.sys.Fs.read_text(path) ?? "")
+    [all[k].clone() for k in std.num.max(all.len(), most) - most..all.len()]
+}
+
+priv fn dock_put(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")
+    let _ = try std.sys.Fs.write_atomic(path, text)
+}
+
+test "the last lines read from the end are those of the whole file" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("dock")?
+        defer t.close()?
+        let path = std.path.join(t.path(), "log.jsonl")
+        assert last_lines(path, 1).is_empty()
+        for text in ["", "\n", "one", "one\n", "one\ntwo\n\nthree", "ééé\nàà\nlong ééééééééééééééééééééééé\nz\n", "a\r\nb\r\n"] {
+            dock_put(path, text)
+            // Steps so short that a line, or a letter, lies across the start.
+            for step in [1u64, 3, 5, 64, 65_536] {
+                for most in [1u64, 2, 20] { assert last_lines(path, most, step) == every_line(path, most) }
+            }
+        }
+    }
+}
+
+test "the dock shows helpers at work first with their last step, and the rest by how they ended" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("dock")?
+        defer t.close()?
+        let desk = t.path().clone()
+        let s = Shop { root: desk.clone(), scratch: std.path.join(desk, "tmp"), network: .None, log: std.path.join(desk, "log.jsonl"), owner: 0 }
+        for (name, state) in [("ada", "done"), ("bo", "working"), ("cy", "stopped")] {
+            let folder = std.path.join(s.crew_folder(), name)
+            dock_put(std.path.join(folder, "hand.json"), "{\"name\":\"$name\",\"what\":\"look about\",\"root\":\"/nowhere\"}")
+            dock_put(std.path.join(folder, "state.json"), "{\"state\":\"$state\",\"pid\":${Posix.pid()}}")
+        }
+        dock_put(std.path.join(s.crew_folder(), "bo/log.jsonl"), "{\"tool\":\"read\",\"input\":{\"path\":\"a\"}}\n{\"tool\":\"bash\",\"input\":{\"command\":\"make\"},\"failed\":true}\n")
+        let seen = s.hands_seen()
+        assert seen.len() == 3
+        assert seen[0].name == "bo" && seen[0].state == "running" && seen[0].detail == "look about · bash make (failed)"
+        assert seen[1].name == "ada" && seen[1].state == "done"
+        assert seen[2].name == "cy" && seen[2].state == "failed"
+    }
+}
+
+/// A job `id` of `root` in the list of jobs; its own record only with a time.
+priv fn dock_job(at: str, listed_in: str, tag: str, id: str, root: str, began: str) needs { std.sys.Fs } {
+    let base = std.path.join(at, id)
+    if !began.is_empty() { dock_put("$base.json", "{\"root\":\"$root\",\"name\":\"$id\",\"command\":\"run $id\",\"words\":[],\"at\":$began}") }
+    dock_put(std.path.join(listed_in, "$tag-$id.json"), "{\"id\":\"$id\",\"base\":\"$base\",\"root\":\"$root\",\"name\":\"$id\"}")
+}
+
+test "a project's jobs are the newest first, and those of deleted chats are forgotten" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let listed_in = listed()
+        let tag = "dock-test-${Posix.pid()}"
+        let t = std.test.TempDir.with_prefix("dock")?
+        defer t.close()?
+        let mine = std.path.join(t.path(), "mine")
+        dock_job(t.path(), listed_in, tag, "old", mine, "1")
+        dock_job(t.path(), listed_in, tag, "new", mine, "2")
+        dock_job(t.path(), listed_in, tag, "other", "/elsewhere-$tag", "3")
+        dock_job(t.path(), listed_in, tag, "gone", mine, "")
+        dock_job(t.path(), listed_in, tag, "lost", "/elsewhere-$tag", "")
+        let found = jobs_written(mine)
+        assert [x.0.name.clone() for x in found] == ["new", "old"]
+        assert found[0].1.command == "run new"
+        assert [k.name.clone() for k in known_jobs(mine)] == ["new", "old"]
+        assert !(std.sys.Fs.exists(std.path.join(listed_in, "$tag-gone.json")) ?? true)
+        assert !(std.sys.Fs.exists(std.path.join(listed_in, "$tag-lost.json")) ?? true)
+        assert std.sys.Fs.exists(std.path.join(listed_in, "$tag-other.json")) ?? false
+        for id in ["old", "new", "other"] { let _ = try std.sys.Fs.remove(std.path.join(listed_in, "$tag-$id.json")) }
+    }
+}
