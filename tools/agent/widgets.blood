@@ -270,11 +270,23 @@ pub fn Shop.widget_author(s: Shop, base: str) needs { Machine } {
 pub fn Shop.widget_rows(s: Shop) -> Vec<str> needs { Machine } {
     let own = s.jobs_folder()
     let out: Vec<str> = []
-    for k in known_jobs(s.root) {
-        if !k.base.starts_with("$own/") || !job_goes(k.base) || !(std.sys.Fs.exists("${k.base}.widget") ?? false) { continue }
-        let rows = refreshed(k.base).rows()
+    // Only this chat's folder is looked in, not the list of all jobs.
+    let found: Vec<(str, i64)> = []
+    for e in std.sys.Fs.list(own) ?? [] {
+        if !e.name.ends_with(".widget") { continue }
+        let name = e.name[0..e.name.len() - 7].clone()
+        let base = std.path.join(own, name)
+        if !job_goes(base) { continue }
+        let what = std.json.decode<Errand>(file_text("$base.json") ?? "") ?? continue
+        if what.root != s.root { continue }
+        found.push((name, what.at))
+    }
+    // The newest first.
+    found.sort_by_key(|x| 0 - x.1)
+    for x in found {
+        let rows = refreshed(std.path.join(own, x.0)).rows()
         if rows.is_empty() { continue }
-        out.push("▪ ${plain(k.name)}")
+        out.push("▪ ${plain(x.0)}")
         for row in rows { out.push("  $row") }
     }
     out

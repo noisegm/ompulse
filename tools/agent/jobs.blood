@@ -139,8 +139,14 @@ pub fn Shop.begin_job(s: Shop, command: str, wanted: str, terminal: bool, stays:
 priv fn job_ready(base: str, mark: str, ready: Ready) -> str needs { Machine } {
     let until = std.sys.Clock.wall().ns + (ready.timeout * 1_000_000_000.0).to_i64()
     let sees = matcher_of("(?m)${ready.log}")
+    let log = ready.log.is_empty()
+    // The size and time of the log when it was last searched.
+    let searched: (u64, i64) = (0, 0)
     while !Halt.asked() {
-        let log = ready.log.is_empty() || (match sees { .Some(m) => regex.is_match(m, file_text("$base.log") ?? ""), .None => false })
+        if !log && sees is .Some(m) && (try std.sys.Fs.stat("$base.log")) is .Ok(s) && (s.len != searched.0 || s.modified.ns != searched.1) {
+            searched = (s.len, s.modified.ns)
+            log = regex.is_match(m, file_text("$base.log") ?? "")
+        }
         if log && (ready.port == 0 || (std.sys.Fs.exists(mark) ?? false)) { return "ready" }
         if !job_goes(base) { return "not ready: it ended with ${file_text("$base.exit") ?? "?"}" }
         if std.sys.Clock.wall().ns > until { return "still running, but not ready after ${ready.timeout.to_i64()} seconds" }
@@ -194,7 +200,9 @@ pub fn job_state(base: str) -> Going needs { Machine } { std.json.decode<Going>(
 pub fn known_jobs(root: str) -> Vec<Known> needs { Machine } { [ x.0.clone() for x in jobs_written(root) ] }
 
 /// The same with what is written down of each, so that it is not read again.
-pub fn jobs_written(root: str) -> Vec<(Known, Errand)> needs { Machine } {
+/// With `own`, the jobs folder of a chat, those of other chats that have ended
+/// are left out, and nothing more of them is read.
+pub fn jobs_written(root: str, own: str = "") -> Vec<(Known, Errand)> needs { Machine } {
     let out: Vec<(Known, Errand)> = []
     for e in std.sys.Fs.list(listed()) ?? [] {
         let path = std.path.join(listed(), e.name)
@@ -204,6 +212,7 @@ pub fn jobs_written(root: str) -> Vec<(Known, Errand)> needs { Machine } {
             if !(std.sys.Fs.exists("${k.base}.json") ?? true) { let _ = try std.sys.Fs.remove(path) }
             continue
         }
+        if !own.is_empty() && !k.base.starts_with("$own/") && (std.sys.Fs.exists("${k.base}.exit") ?? false) { continue }
         // Its chat was deleted.
         let what = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? { let _ = try std.sys.Fs.remove(path); continue }
         out.push((k, what))
@@ -377,7 +386,7 @@ pub fn Shop.with_person(s: Shop, command: str) -> str needs { Machine } fails { 
 /// One line for each job of this chat, and for what others left running here.
 pub fn Shop.jobs(s: Shop) -> Vec<str> needs { Machine } {
     let own = s.jobs_folder()
-    [ job_line(k) for k in known_jobs(s.root) if k.base.starts_with("$own/") || job_goes(k.base) ]
+    [ job_line(x.0) for x in jobs_written(s.root, own) if x.0.base.starts_with("$own/") || job_goes(x.0.base) ]
 }
 
 priv fn job_line(k: Known) -> str needs { Machine } {
@@ -415,12 +424,15 @@ pub fn news_in(desk: str) -> str needs { Machine } {
         if !e.name.ends_with(".json") { continue }
         let name = e.name[0..e.name.len() - 5].clone()
         let base = std.path.join(folder, name)
-        let told = file_text("$base.told") ?? ""
-        let ended = if job_goes(base) { "" } else { file_text("$base.exit") ?? "" }
         let heard = file_text("$base.heard") ?? "0"
+        // It ended and that was told: nothing more of it is read.
+        if heard.ends_with("!") { continue }
+        let ended = if job_goes(base) { "" } else { file_text("$base.exit") ?? "" }
+        // Read after its end is looked for: all it printed is then written.
+        let told = file_text("$base.told") ?? ""
         let from = std.num.min(std.num.parse_u64(std.text.trim_matches(heard, "!")) ?? 0, told.len())
         let new = told[from..told.len()].clone()
-        let over = !ended.is_empty() && !heard.ends_with("!")
+        let over = !ended.is_empty()
         if new.is_empty() && !over { continue }
         if !new.is_empty() {
             out.push("[the job $name printed: ${std.text.trim(new)}]\n")
@@ -613,6 +625,28 @@ priv fn in_columns(rows: Vec<Vec<str>>) -> str {
     out
 }
 
+/// The lines of a log from `at`, which is moved past them; only what is new is
+/// read. While the job goes, only whole lines, so that a pattern sees all of
+/// each. A log that became shorter, or is not there, was begun again.
+priv fn log_from(path: str, mut at: u64, goes: bool) -> Vec<str> needs { std.sys.Fs } {
+    let new = std.bytes.Bytes.new()
+    let there = false
+    let _ = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        if size < at { at = 0 }
+        if size > at { let _ = std.sys.Fs.read_at(fd, at, size - at, mut new)? }
+        there = true
+    } catch { std.sys.IoError { .. } => {} }
+    if !there { at = 0 }
+    let read = new.view_of()
+    let end = read.len()
+    while goes && end > 0 && read[end - 1] != 10 { end -= 1 }
+    at += end
+    std.text.lines(std.text.from_utf8_lossy(read[0..end]))
+}
+
 priv fn job_logs(k: Known, w: PsWords) -> u8 needs { Machine, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let sees: Option<regex.Matcher> = if w.grep.is_empty() { .None } else { .Some(matcher_of(w.grep) ?? fail Failed { why: "not a pattern: ${w.grep}" }) }
     let text = file_text("${k.base}.log") ?? ""
@@ -624,13 +658,7 @@ priv fn job_logs(k: Known, w: PsWords) -> u8 needs { Machine, std.sys.Stdio } fa
     let at = text.len()
     while w.follow && !Halt.asked() {
         let goes = job_goes(k.base)
-        let now = file_text("${k.base}.log") ?? ""
-        if now.len() < at { at = 0 }
-        // Only whole lines, so that a pattern sees all of each.
-        let end = now.len()
-        while goes && end > at && now.byte(end - 1) != 10 { end -= 1 }
-        for l in std.text.lines(now[at..end]) { if match sees { .Some(m) => regex.is_match(m, l), .None => true } { std.sys.Stdio.write_out("$l\n")? } }
-        at = end
+        for l in log_from("${k.base}.log", mut at, goes) { if match sees { .Some(m) => regex.is_match(m, l), .None => true } { std.sys.Stdio.write_out("$l\n")? } }
         if !goes { break }
         std.sys.Clock.sleep(std.time.millis(100))
     }

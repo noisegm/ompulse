@@ -72,6 +72,21 @@ pub fn exchanges(name: str) -> Vec<Exchange> needs { Machine } {
     out
 }
 
+@derive(std.Json)
+priv struct AskedOnly { asked: str }
+
+/// The questions of `exchanges`, without making a copy of each answer.
+pub fn questions_of(name: str) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "turns.jsonl")) ?? ""
+    for l in std.text.lines_views(text) {
+        if (try std.json.decode<AskedOnly>(l)) is .Ok(x) { out.push(x.asked.clone()) }
+    }
+    if !out.is_empty() { return out }
+    for l in std.text.lines(std.sys.Fs.read_text(std.path.join(desk_of(name), "asked.jsonl")) ?? "") { out.push(std.json.decode<str>(l) ?? "") }
+    out
+}
+
 /// Whether `exchanges` has any, without reading them all.
 pub fn has_exchanges(name: str) -> bool needs { Machine } {
     let text = std.sys.Fs.read_text(std.path.join(desk_of(name), "turns.jsonl")) ?? ""
@@ -101,21 +116,49 @@ priv fn worktrees_beside(root: str) -> Vec<str> needs { Machine } {
     start_worktrees_of(root)
 }
 
+/// The folder a chat was in, with the size, time and number of the chat.json
+/// that said so: only one that was written since is read again.
+@derive(std.Json)
+priv struct RootSeen { name: str, root: str, len: u64, at: i64, node: u64 }
+
 /// The last chats in this folder, the newest first.
 pub fn earlier(root: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     let all = std.sys.Fs.list(desk_of("")) ?? []
     // Asked for at the first chat of another folder.
     let also: Option<Vec<str>> = .None
+    // The folders of all chats, so that not every record is read at each start.
+    let list = desk_of("roots.json")
+    let seen = std.json.decode<Vec<RootSeen>>(file_text(list) ?? "") ?? []
+    let row: std.Map<str, u64> = std.Map.new()
+    for i in 0..seen.len() { row.insert(seen[i].name.clone(), i) }
+    let fresh = false
     // Names sort by time.
     for k in 0..all.len() {
         let name = all[all.len() - 1 - k].name.clone()
         if !name.starts_with("chat-") { continue }
-        let kept = try kept_of(name)
-        let .Ok(x) = kept else { continue }
-        if x.root != root && also is .None { also = .Some(worktrees_beside(root)) }
-        if (x.root == root || also is .Some(a) && a.contains(x.root)) && (has_exchanges(name) || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
+        // Looked at before it is read, so that a write in between is seen next time.
+        // A link says nothing of what it leads to, so that is always read.
+        let .Ok(now) = try std.sys.Fs.stat(std.path.join(desk_of(name), "chat.json")) else { continue }
+        let had = row.lookup(name)
+        let its: str = ""
+        if had is .Some(i) && now.kind is .File && seen[i].len == now.len && seen[i].at == now.modified.ns && seen[i].node == now.inode { its = seen[i].root.clone() } else {
+            let kept = try kept_of(name)
+            let .Ok(x) = kept else { continue }
+            its = x.root.clone()
+            let read = RootSeen { name: name.clone(), root: x.root.clone(), len: now.len, at: now.modified.ns, node: now.inode }
+            if had is .Some(i) { seen[i] = read } else { seen.push(read) }
+            fresh = true
+        }
+        if its != root && also is .None { also = .Some(worktrees_beside(root)) }
+        if (its == root || also is .Some(a) && a.contains(its)) && (has_exchanges(name) || (std.sys.Fs.exists(std.path.join(desk_of(name), "asking")) ?? false)) { out.push(name) }
         if out.len() == 20 { break }
+    }
+    if fresh {
+        // Deleted chats are dropped.
+        let there: std.Map<str, bool> = std.Map.new()
+        for e in all { there.insert(e.name.clone(), true) }
+        let _ = try std.sys.Fs.write_atomic(list, std.json.encode([ x.clone() for x in seen if (there.lookup(x.name) ?? false) ]))
     }
     out
 }

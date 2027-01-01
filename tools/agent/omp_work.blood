@@ -46,7 +46,7 @@ priv fn Shop.omp_work_of(s: Shop, now: i64) -> Vec<OmpWork> needs { Machine } {
     }
     let own = s.jobs_folder()
     let n: u64 = 0
-    for job in jobs_written(s.root) {
+    for job in jobs_written(s.root, own) {
         let k = job.0
         let goes = job_goes(k.base)
         if !goes && !k.base.starts_with("$own/") { continue }

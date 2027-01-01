@@ -234,7 +234,9 @@ priv fn wrapped(line: str, cols: u64, mut out: Vec<str>) {
         }
         let j = k
         // Plain letters have one column each and are taken together.
-        while j < bytes.len() && bytes[j] >= 32 && bytes[j] < 127 { j += 1 }
+        // No further than a row takes: the rest of a long line is not gone
+        // through again for each of its rows.
+        while j < bytes.len() && j < k + cols && bytes[j] >= 32 && bytes[j] < 127 { j += 1 }
         let plainly = j > k
         if !plainly { j = char_end(line, k) }
         let wide = if plainly { 1 } else { std.text.str_width(line[k..j]) }

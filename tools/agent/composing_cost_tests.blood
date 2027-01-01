@@ -130,6 +130,10 @@ test "a chat counts when something was said in it, and its last answer is found"
             assert worktrees_beside(home) == [beside.clone()] && earlier(home) == ["chat-3", "chat-1"]
             assert earlier(beside) == ["chat-3", "chat-1"]
             assert asked_before(home) == ["one", "two", "old", ""]
+            // A record written again is read again, though its folder was kept.
+            put(root, "chat-1/chat.json", std.json.encode(Kept { root: beside.clone(), network: .None, engine: .Local, model: "m", url: "" }))?
+            put(root, "chat-3/chat.json", std.json.encode(Kept { root: "/elsewhere", network: .None, engine: .Local, model: "m", url: "" }))?
+            assert earlier(home) == ["chat-1"]
         }
     }
 }

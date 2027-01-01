@@ -77,3 +77,99 @@ test "a project's jobs are the newest first, and those of deleted chats are forg
         for id in ["old", "new", "other"] { let _ = try std.sys.Fs.remove(std.path.join(listed_in, "$tag-$id.json")) }
     }
 }
+
+test "an ended job of another chat is left out where a chat asks, and its own stays" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let listed_in = listed()
+        let tag = "dock-own-${Posix.pid()}"
+        let t = std.test.TempDir.with_prefix("dock")?
+        defer t.close()?
+        let mine = std.path.join(t.path(), "mine")
+        let own = std.path.join(t.path(), "own")
+        let other = std.path.join(t.path(), "other")
+        dock_job(own, listed_in, tag, "done", mine, "1")
+        dock_job(other, listed_in, tag, "past", mine, "2")
+        dock_job(other, listed_in, tag, "goes", mine, "3")
+        dock_put(std.path.join(own, "done.exit"), "0")
+        dock_put(std.path.join(other, "past.exit"), "0")
+        assert [x.0.name.clone() for x in jobs_written(mine, own)] == ["goes", "done"]
+        assert [x.0.name.clone() for x in jobs_written(mine)] == ["goes", "past", "done"]
+        // Started again, it is seen again.
+        let _ = try std.sys.Fs.remove(std.path.join(other, "past.exit"))
+        assert [x.0.name.clone() for x in jobs_written(mine, own)] == ["goes", "past", "done"]
+        for id in ["done", "past", "goes"] { let _ = try std.sys.Fs.remove(std.path.join(listed_in, "$tag-$id.json")) }
+    }
+}
+
+test "the figures shown are of this chat's running jobs, the newest first" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("figures")?
+        defer t.close()?
+        let desk = t.path().clone()
+        let s = Shop { root: desk.clone(), scratch: std.path.join(desk, "tmp"), network: .None, log: std.path.join(desk, "log.jsonl"), owner: 0 }
+        assert s.widget_rows().is_empty()
+        for (name, root, at) in [("first", desk.clone(), "1"), ("second", desk.clone(), "3"), ("ended", desk.clone(), "4"), ("elsewhere", "/elsewhere", "5"), ("bare", desk.clone(), "6")] {
+            let base = std.path.join(s.jobs_folder(), name)
+            dock_put("$base.json", "{\"root\":\"$root\",\"name\":\"$name\",\"command\":\"run\",\"words\":[],\"at\":$at}")
+            if name != "bare" { dock_put("$base.widget", "{\"spec\":{\"blocks\":[{\"kind\":\"text\",\"title\":\"Step\",\"field\":\"step\"}]},\"series\":[{\"field\":\"step\",\"values\":[\"$name\"]}]}") }
+        }
+        dock_put(std.path.join(s.jobs_folder(), "ended.exit"), "0")
+        assert s.widget_rows() == ["▪ second", "  Step: second", "▪ first", "  Step: first"]
+    }
+}
+
+test "what a job reported is told once, and its end once" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("news")?
+        defer t.close()?
+        let base = std.path.join(t.path(), "jobs/build")
+        dock_put("$base.json", "{}")
+        dock_put("$base.told", "ready\n")
+        assert news_in(t.path()) == "[the job build printed: ready]\n"
+        assert news_in(t.path()) == ""
+        dock_put("$base.told", "ready\nbroke\n")
+        dock_put("$base.exit", "1")
+        assert news_in(t.path()) == "[the job build printed: broke]\n[the job build ended with 1]\n"
+        assert news_in(t.path()) == ""
+        // Started again, which forgets what was heard.
+        let _ = try std.sys.Fs.remove("$base.heard")
+        let _ = try std.sys.Fs.remove("$base.exit")
+        dock_put("$base.told", "again\n")
+        assert news_in(t.path()) == "[the job build printed: again]\n"
+    }
+}
+
+test "a followed log gives each line once, whole while the job goes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("logs")?
+        defer t.close()?
+        let path = std.path.join(t.path(), "a.log")
+        let at = 0u64
+        assert log_from(path, mut at, true).is_empty()
+        dock_put(path, "one\ntwo\nhal")
+        assert log_from(path, mut at, true) == ["one", "two"]
+        assert log_from(path, mut at, true).is_empty()
+        dock_put(path, "one\ntwo\nhalf\nrest")
+        assert log_from(path, mut at, true) == ["half"]
+        assert log_from(path, mut at, false) == ["rest"]
+        // Begun again.
+        dock_put(path, "new\n")
+        assert log_from(path, mut at, true) == ["new"] && at == 4
+    }
+}
+
+test "a /tan that ended waits until it is told, and no other helper does" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("tan")?
+        defer t.close()?
+        let desk = t.path().clone()
+        for name in ["ada", "tan-1", "pre-tan-2"] {
+            let folder = std.path.join(desk, "crew/$name")
+            dock_put(std.path.join(folder, "hand.json"), "{\"name\":\"$name\",\"asked\":\"${if name == "ada" { "" } else { "write it" }}\"}")
+            dock_put(std.path.join(folder, "state.json"), "{\"state\":\"done\",\"pid\":${Posix.pid()}}")
+        }
+        assert tangents_ended(std.path.join(desk, "crew")) == ["pre-tan-2", "tan-1"]
+        for name in ["tan-1", "pre-tan-2"] { dock_put(std.path.join(desk, "crew/$name/told"), "") }
+        assert !tangent_waits(desk)
+    }
+}

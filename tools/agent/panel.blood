@@ -16,13 +16,20 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
     let found: Option<Picked> = .None
     let _ = try std.sys.Stdio.write_out("\x1b[?25l")
     let wide: u64 = 0
+    // Made once, and the matches only for another query: a list can be long.
+    let low = [ std.text.lower(i) for i in items ]
+    let some: Vec<u64> = []
+    let sought: Option<str> = .None
     while true {
-        let words = std.text.split(std.text.lower(line.text), " ")
-        let some: Vec<u64> = []
-        for k in 0..items.len() {
-            let has = true
-            for w in words { if !std.text.lower(items[k]).contains(w) { has = false } }
-            if has { some.push(k) }
+        if !(sought is .Some(q) && q == line.text) {
+            sought = .Some(line.text.clone())
+            let words = std.text.split(std.text.lower(line.text), " ")
+            some.clear()
+            for k in 0..items.len() {
+                let has = true
+                for w in words { if !low[k].contains(w) { has = false; break } }
+                if has { some.push(k) }
+            }
         }
         at = std.num.min(at, if some.is_empty() { 0 } else { some.len() - 1 })
         wide = columns()
@@ -59,7 +66,7 @@ pub fn choose_one(title: str, items: [str], keys: str, from: u64, session: bool 
         if key == "\x1b[F" || key == "\x1b[4~" { at = some.len(); continue }
         if (session && raw != key && (key == "@path" || key == "@sort" || key == "@rename" || key == "@deleteSession")) || key.ends_with("\r") || (only && !key.is_empty() && keys.contains(key)) || (mixed && (line.text.is_empty() || key.starts_with("\x1b") && !key.starts_with("\x1b[") || key == "\x1b[13;2u" || key == "\x1b[27;2;13~") && !key.is_empty() && key != "+" && keys.contains(key)) {
             if key.len() > 1 && key.ends_with("\r") { let _ = line.take(std.bytes.of_str(key[0..key.len() - 1].clone())); at = 0
-                for k in 0..items.len() { if std.text.lower(items[k]).contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
+                for k in 0..items.len() { if low[k].contains(std.text.lower(line.text)) { found = .Some(Picked { at: k, key: "\r" }); break } }
                 break }
             if !some.is_empty() { found = .Some(Picked { at: some[at], key }) }
             break
@@ -125,7 +132,7 @@ pub fn Talk.scroll(t: Talk, v: View) needs { Machine, std.sys.Stdio, std.sys.Tty
 pub fn asked_before(root: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     let all = earlier(root)
-    for k in 0..all.len() { for x in exchanges(all[all.len() - 1 - k]) { if out.is_empty() || out[out.len() - 1] != x.asked { out.push(x.asked.clone()) } } }
+    for k in 0..all.len() { for x in questions_of(all[all.len() - 1 - k]) { if out.is_empty() || out[out.len() - 1] != x { out.push(x.clone()) } } }
     out
 }
 

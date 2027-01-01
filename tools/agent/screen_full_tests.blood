@@ -82,3 +82,13 @@ test "a line is cut at the edge with its colours, letters of two columns whole" 
     assert shown_of("a\u{1e}b\u{1d}c\u{1f}d\u{1d}e\u{1c}f\u{1d}g", false, false, false) == "abceg"
     assert shown_of("a\u{1e}b\u{1d}c\u{1f}d\u{1d}e\u{1c}f\u{1d}g", true, true, false) == "acdefg"
 }
+
+test "a line far longer than a row is broken at each width" {
+    let out: Vec<str> = []
+    wrapped("abcdefghij", 4, mut out)
+    assert out == ["abcd\u{1b}[0m", "efgh\u{1b}[0m", "ij\u{1b}[0m"]
+    out.clear()
+    wrapped("ab cdefg", 8, mut out)
+    wrapped("abcd", 4, mut out)
+    assert out == ["ab cdefg\u{1b}[0m", "abcd\u{1b}[0m"]
+}
