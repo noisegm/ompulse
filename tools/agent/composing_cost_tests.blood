@@ -1,0 +1,135 @@
+namespace agent
+
+// What is looked up for a line that is drawn several times a second.
+
+/// What the names came to before: all of them scored, sorted, and cut.
+priv fn like_plainly(most: u64, names: [str], word: str) -> Vec<str> {
+    let low = std.text.lower(word)
+    let best: Vec<(u64, str)> = []
+    for n in names {
+        let here = std.text.lower(n)
+        let k: u64 = 0
+        let last: u64 = 0
+        for i in 0..here.len() { if k < low.len() && here.byte(i) == low.byte(k) { k += 1; last = i } }
+        if k < low.len() { continue }
+        let from = if (try std.text.find(here, low)) is .Ok(p) { if p == 0 || here.byte(p - 1) == 47 { 0 } else { 1_000 } } else { 10_000 }
+        best.push((from + here.len() - last + here.len(), n.clone()))
+    }
+    best.sort_by_key({ b => b.0 })
+    let out: Vec<str> = []
+    for b in best { if out.len() < most { out.push(b.1.clone()) } }
+    out
+}
+
+test "the names that fit best are those of a full sort, equal ones in their order" {
+    let parts: Vec<str> = ["src", "Main", "main", "view", "Écran", "AGENT", "x", "文件", "İx", ""]
+    let names: Vec<str> = ["", "a", "A"]
+    for a in parts { for b in parts { for c in ["x.rs", "Xy", "É"] { names.push("$a/$b$c") } } }
+    for word in ["", "m", "main", "MAIN", "é", "É", "文", "i̇", "sx", "src/m", "zzz", "x/x", "tm", "a b"] {
+        for most in [0u64, 1u64, 6u64, 1_000u64] { assert like_most(most, names, word) == like_plainly(most, names, word) }
+    }
+    assert like_most(6, [], "a") == []
+}
+
+test "the files for @ are ranked once for each word" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let w: Vec<std.sys.IoChild> = []
+        defer names_end(move w)
+        let f = NameFits { all: .Some(["src/main.c", "domain.txt", "view.c"]) }
+        assert file_fits(mut f, mut w, 6, "main", "/none", 0) == ["src/main.c", "domain.txt"]
+        f.near.push("kept")
+        assert file_fits(mut f, mut w, 6, "main", "/none", 0).len() == 3
+        assert file_fits(mut f, mut w, 1, "main", "/none", 0) == ["src/main.c"]
+        assert file_fits(mut f, mut w, 1, "view", "/none", 0) == ["view.c"]
+        assert file_fits(mut f, mut w, 1, "main", "/none", 0) == ["src/main.c"]
+    }
+}
+
+@timeout(ms: 300000)
+test "the files for @ come from git while one types on" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("names")?
+        defer d.close()?
+        let root = d.join("p")?
+        put(root, "known.txt", "a")?
+        ui_git(root, ["init", "-q", "-b", "main"])?
+        ui_git(root, ["add", "."])?
+        put(root, "src/new.txt", "a")?
+        put(root, "src/left-out.txt", "a")?
+        put(root, ".gitignore", "left-out.txt\n")?
+        let w: Vec<std.sys.IoChild> = []
+        defer names_end(move w)
+        let f = NameFits {}
+        // Nothing is waited for, and a later look has them all.
+        let first = file_fits(mut f, mut w, 6, "txt", root, 0)
+        assert first.is_empty() == f.all.is_none()
+        let tries: u64 = 0
+        while f.all is .None && tries < 1_000 { let _ = file_fits(mut f, mut w, 6, "txt", root, 10_000_000); tries += 1 }
+        assert file_fits(mut f, mut w, 6, "txt", root, 0) == ["known.txt", "src/new.txt"]
+        assert w.is_empty()
+        // Tab waits.
+        let g = NameFits {}
+        assert file_fits(mut g, mut w, 6, "ignore", root, 20_000_000_000) == [".gitignore"]
+        // A line that is done before Git is leaves nothing running.
+        let h = NameFits {}
+        let x: Vec<std.sys.IoChild> = []
+        let _ = file_fits(mut h, mut x, 6, "txt", root, 0)
+        names_end(move x)
+        // No repository, no names.
+        let none = d.join("empty")?
+        std.sys.Fs.make_dir_all(none)?
+        let e = NameFits {}
+        assert file_fits(mut e, mut w, 6, "txt", none, 20_000_000_000) == [] && e.all is .Some(a) && a.is_empty()
+    }
+}
+
+test "the rest of an earlier question is offered, the newest first, then of its words" {
+    let l = Line.with(["open the door\nplease", "open the window now", "say réponse\ntomorrow"])
+    l.put("open the ")
+    assert l.ghost() == "window now"
+    l.put("d")
+    assert l.ghost() == "oor"
+    let m = Line.with(["a windmill", "open the window now", "say réponse\ntomorrow"])
+    for (typed, rest) in [("x win", "dow"), ("x tom", "orrow"), ("x rép", "onse"), ("x nothing", ""), ("x wi", "")] {
+        m.text = typed.clone()
+        m.at = typed.len()
+        assert m.ghost() == rest
+    }
+}
+
+priv fn turn_said(asked: str, at: u64) -> str { "${std.json.encode(Exchange { asked: asked.clone(), said: "yes", at })}\n" }
+
+@timeout(ms: 300000)
+test "a chat counts when something was said in it, and its last answer is found" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("past")?
+        defer d.close()?
+        let root = std.sys.Fs.resolve(d.path())?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AGENT_STATE", root.clone()), ("HOME", root.clone())])?) } {
+            put(root, "chat-1/turns.jsonl", "not json\n${turn_said("one", 1)}${turn_said("two", 7)}cut off")?
+            put(root, "chat-2/turns.jsonl", "not json\n")?
+            put(root, "chat-3/asked.jsonl", "\"old\"\nbroken\n")?
+            put(root, "chat-4/turns.jsonl", "")?
+            for (name, has) in [("chat-1", true), ("chat-2", false), ("chat-3", true), ("chat-4", false), ("chat-5", false)] {
+                assert has_exchanges(name) == has && has == !exchanges(name).is_empty()
+            }
+            assert last_exchange("chat-1") is .Some(x) && x.asked == "two" && x.at == 7
+            assert last_exchange("chat-3") is .Some(y) && y.asked == ""
+            assert last_exchange("chat-2") is .None
+            // The chats of this folder and of its worktrees.
+            let home = std.path.join(root, "p")
+            let beside = std.path.join(root, "q")
+            put(home, "a.txt", "a")?
+            ui_git(home, ["init", "-q", "-b", "main"])?
+            ui_git(home, ["add", "."])?
+            ui_git(home, ["commit", "-qm", "one"])?
+            for (name, at) in [("chat-1", home.clone()), ("chat-2", home.clone()), ("chat-3", beside.clone())] { put(root, "$name/chat.json", std.json.encode(Kept { root: at.clone(), network: .None, engine: .Local, model: "m", url: "" }))? }
+            assert kept_of("chat-1")?.root == home
+            assert worktrees_beside(home) == [] && earlier(home) == ["chat-1"]
+            ui_git(home, ["worktree", "add", "-q", beside.clone()])?
+            assert worktrees_beside(home) == [beside.clone()] && earlier(home) == ["chat-3", "chat-1"]
+            assert earlier(beside) == ["chat-3", "chat-1"]
+            assert asked_before(home) == ["one", "two", "old", ""]
+        }
+    }
+}
