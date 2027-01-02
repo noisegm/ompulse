@@ -45,7 +45,8 @@ pub fn Shop.tool_summary(s: Shop, path: str, whole: str, lines: [str], numbered:
             out.push("…\n")
             gone += f.1 - f.0 + 1
             spans.push("${f.0 + 1}-${f.1 + 1}")
-            if k > from { s.saw(path, whole, from + 1, k) }
+            // Only a tagged read can be edited by line, so only it records.
+            if hashed && k > from { s.saw(path, whole, from + 1, k) }
             k = f.1 + 1
             from = k
             next += 1
@@ -55,7 +56,7 @@ pub fn Shop.tool_summary(s: Shop, path: str, whole: str, lines: [str], numbered:
         out.push("$mark${narrow(lines[k], cut)}\n")
         k += 1
     }
-    if k > from { s.saw(path, whole, from + 1, k) }
+    if hashed && k > from { s.saw(path, whole, from + 1, k) }
     if k < lines.len() { out.push("[${lines.len() - k} more lines, from ${k + 1}]\n") }
     let some: Vec<str> = [x.clone() for x in spans[0..std.num.min(spans.len(), 3)]]
     out.push("[…${gone}ln elided; re-read needed ranges, e.g. $path:${std.text.join(some, ",")}]\n")

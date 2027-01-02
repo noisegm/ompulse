@@ -59,13 +59,13 @@ priv fn Shop.preview_sections(s: Shop, input: str) -> Option<str> needs { Machin
             let cut = place(inner, "#", 0) ?? continue
             path = inner[0..cut].clone()
             let tag: str = std.text.upper(inner[cut + 1..inner.len()])
-            let before = match (try s.editable(path)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
+            let before = match (try s.editable_once(path)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
             if tag != file_tag(before) { return .Some("$path is not what it was when the tag $tag was given; it is now [$path#${file_tag(before)}]") }
             lines = std.text.lines(before).len()
         } else if !path.is_empty() && preview_range(t, lines) is .Some(why) { return .Some(why) }
         if t.starts_with("*** Update File: ") || t.starts_with("*** Delete File: ") {
             let name: str = t[17..t.len()].clone()
-            let there = try s.editable(name)
+            let there = try s.editable_once(name)
             if there is .Err(e) { return .Some(e.why.clone()) }
         }
     }
@@ -81,7 +81,7 @@ pub fn Shop.stops_edit(s: Shop, name: str, args: str) -> Option<str> needs { Mac
     if !path.1 { return .None }
     let old = match preview_field(args, "old_string") { .Some(x) => x, .None => preview_field(args, "old") ?? return .None }
     if !old.1 || old.0.is_empty() { return .None }
-    let before = match (try s.editable(path.0)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
+    let before = match (try s.editable_once(path.0)) { .Ok(x) => x.clone(), .Err(e) => return .Some(e.why.clone()) }
     let found = try s.replaced(before, old.0, "", true, path.0)
     match found { .Ok(_) => .None, .Err(e) => .Some(e.why.clone()) }
 }

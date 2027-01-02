@@ -179,11 +179,18 @@ pub fn Cdp.ask(mut c: Cdp, method: str, params: str = "{}", seconds: u64 = 30) -
 }
 
 /// Lets events come in for a while.
-pub fn Cdp.listen(mut c: Cdp, millis: u64) needs { Machine } fails { Failed } {
+pub fn Cdp.listen(mut c: Cdp, millis: u64) needs { Machine } fails { Failed } { c.listen_for("", millis)? }
+
+/// The same, but no longer than until the page itself tells of `event`; what a
+/// frame inside it tells does not count.
+pub fn Cdp.listen_for(mut c: Cdp, event: str, millis: u64) needs { Machine } fails { Failed } {
     let until = std.sys.Clock.wall().ns + millis.to_i64() * 1_000_000
     while std.sys.Clock.wall().ns < until && !c.stuck {
         let heard = try c.hear(until)
-        if heard is .Err(e) { if std.sys.Clock.wall().ns >= until { return }; fail Failed { why: e.why.clone() } }
+        match heard {
+            .Ok(v) => { if !event.is_empty() && text_at(v, "method") == event && text_at(v, "sessionId") == c.tab && text_at(dig(v, ["params", "frame"]), "parentId").is_empty() { return } },
+            .Err(e) => { if std.sys.Clock.wall().ns >= until { return }; fail Failed { why: e.why.clone() } },
+        }
     }
 }
 

@@ -1,0 +1,7 @@
+namespace agent
+
+test "a picture's width is read from what sips prints" {
+    assert sips_width("/tmp/pixelWidth: 9/a.jpg\n  pixelWidth: 2880\n") == .Some(2880)
+    assert sips_width("/tmp/a.jpg\n  pixelWidth: <nil>\n") == .None
+    assert sips_width("") == .None
+}

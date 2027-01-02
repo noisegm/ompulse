@@ -175,7 +175,11 @@ priv fn Hosting.hears(mut r: Hosting, mut child: std.sys.IoChild) needs { Servin
 /// What has happened here since the last look.
 priv fn Hosting.gather(mut r: Hosting) needs { Serving } {
     let w = r.w.clone()
-    if w.stream { attach(w.root, mut r.panes, mut r.out) }
+    // Looking for chats reads the whole folder of chats, so once a second.
+    if w.stream && now_ms() - r.looked > 1_000 {
+        r.looked = now_ms()
+        attach(w.root, mut r.panes, mut r.out)
+    }
     for k in 0..r.panes.len() { r.reads(k) }
     if !w.stream && now_ms() - r.looked > 1_000 {
         r.looked = now_ms()

@@ -116,6 +116,27 @@ test "a second checkout reuses every vector and survives the first" {
     }
 }
 
+test "greps in a row share one look for changes, and still read the files as they are" {
+    assert cli.parse<Cli>(globals_first(["grep", "--no-sync", "--root", "r", "--", "x"]))?.command is .Grep { no_sync: true, .. }
+    assert cli.parse<Cli>(["grep", "x"])?.command is .Grep { no_sync: false, .. }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter } {
+        let dir = std.test.TempDir.with_prefix("ci")?
+        defer dir.close()?
+        let root = checkout(dir, "one", [("a.rs", HELLO)])?
+        let db = open_store(dir.join("index.sqlite")?)?
+        defer db.close()
+        // Never synced: it is now.
+        let id = indexed(mut db, root)?
+        assert grep(mut db, id, root, Pattern.literal("say_hello"), .None, 10)?.len() == 1
+        put(root, "b.rs", HELLO)?
+        put(root, "a.rs", "fn say_goodbye() {}\n")?
+        assert indexed(mut db, root)? == id
+        assert grep(mut db, id, root, Pattern.literal("say_hello"), .None, 10)?.is_empty()
+        assert sync(mut db, root)?.checkout == id
+        assert grep(mut db, id, root, Pattern.literal("say_hello"), .None, 10)?.len() == 1
+    }
+}
+
 test "interrupted embedding keeps finished batches" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Sqlite, TreeSitter } {
         let dir = std.test.TempDir.with_prefix("ci")?

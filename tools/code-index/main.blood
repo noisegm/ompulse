@@ -40,6 +40,8 @@ priv enum Command {
         @cli.Command(help: "Only this file or directory, relative to the checkout")
         path: Option<str>,
         limit: u64 = 1000,
+        @cli.Command(help: "Do not look for changed files first. For several greps in a row")
+        no_sync: bool,
     },
     /// Show what is indexed.
     Status,
@@ -109,11 +111,11 @@ priv fn run(cli: Cli) needs { Machine, std.sys.Stdio } fails { Failed, std.sys.I
                 if results.note is .Some(note) { std.sys.Stdio.eprintln("note: $note") }
             }
         },
-        .Grep { pattern, regex: as_regex, path, limit } => {
+        .Grep { pattern, regex: as_regex, path, limit, no_sync } => {
             let wanted = if as_regex { Pattern.regex(pattern)? } else { Pattern.literal(pattern) }
-            let synced = sync(mut db, root)?
+            let checkout = if no_sync { indexed(mut db, root)? } else { sync(mut db, root)?.checkout }
             let out: str = ""
-            for hit in grep(mut db, synced.checkout, root, wanted, path, limit)? {
+            for hit in grep(mut db, checkout, root, wanted, path, limit)? {
                 out.push("${hit.path}:${hit.line}:${hit.text}\n")
             }
             std.sys.Stdio.write_out(out)?

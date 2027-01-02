@@ -1,0 +1,40 @@
+namespace agent
+
+// The browser's log, and a helper that waits.
+
+test "the browser's log is written again only when it grew" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("keeper")?
+        defer d.close()?
+        let file = d.join("browser.log")?
+        let log = std.bytes.Bytes.new()
+        log.push_str("listening")
+        keep_log(d.path(), mut log, 0)
+        assert std.sys.Fs.read_text(file)? == "listening"
+        std.sys.Fs.remove(file)?
+        let all = log.len()
+        keep_log(d.path(), mut log, all)
+        assert !std.sys.Fs.exists(file)?
+        let had = log.len()
+        log.push_str(std.text.repeat("x", 9_000))
+        keep_log(d.path(), mut log, had)
+        assert std.sys.Fs.read_text(file)? == std.text.repeat("x", 8_000)
+    }
+}
+
+test "a helper with too many idle beside it leaves at once, and post still wakes it" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("crew")?
+        defer d.close()?
+        let (one, two) = (d.join("one")?, d.join("two")?)
+        std.sys.Fs.make_dir_all(one)?
+        std.sys.Fs.make_dir_all(two)?
+        // Idle since later than anyone, so `two` is the one too many.
+        std.sys.Fs.write_atomic(std.path.join(one, "idle"), "9999999999999999999")?
+        let from = std.sys.Clock.wall().ns
+        assert !linger(two, 60_000, 1)?
+        assert std.sys.Clock.wall().ns - from < 30_000_000_000
+        std.sys.Fs.write_atomic(std.path.join(two, "mail-1"), "hello")?
+        assert linger(two, 60_000, 1)?
+    }
+}

@@ -1,0 +1,94 @@
+namespace agent
+
+// The rows of a fullscreen chat are kept from one frame to the next. They must
+// be made anew for everything that changes them.
+
+priv fn full_shows(mut f: Full, cols: u64, what: str) -> bool needs { std.sys.Fs } { f.frame(cols, 24, ["> "], 0, 2).contains(what) }
+
+test "a frame keeps the rows while the talk is the same, and sees each change" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.with_prefix("full")?
+        defer d.close()?
+        let f = Full { on: true, log: d.join("transcript")? }
+        // Nothing is written yet.
+        assert !full_shows(mut f, 80, "one")
+        f.note_down("one \u{1b}[31mred\u{1b}[0m\n\u{1e}shut\n\u{1d}\u{1f}open\n\u{1d}\u{1c}thought\n\u{1d}")
+        assert full_shows(mut f, 80, "one \u{1b}[31mred") && full_shows(mut f, 80, "shut")
+        // Rows nobody else would have made are still there: nothing was laid out.
+        f.rows[0] = "kept"
+        assert full_shows(mut f, 80, "kept")
+        // Told to forget, or with more in the talk, it reads again.
+        f.forget()
+        assert full_shows(mut f, 80, "one \u{1b}[31mred")
+        f.rows[0] = "kept"
+        f.note_down("two\n")
+        assert full_shows(mut f, 80, "two") && !full_shows(mut f, 80, "kept")
+        // Another width.
+        f.rows[0] = "kept"
+        assert !full_shows(mut f, 40, "kept") && f.rows.len() == 3
+        f.note_down("a line that is longer than eight\n")
+        assert full_shows(mut f, 40, "longer than eight")
+        let wide = f.rows.len()
+        let _ = f.frame(20, 24, ["> "], 0, 2)
+        assert f.rows.len() == wide + 1
+        // Another talk of the same length in its place, as a preview does it.
+        let all = std.sys.Fs.read_text(f.log)?
+        std.sys.Fs.write_atomic(f.log, std.text.replace(all, "two", "six"))?
+        assert full_shows(mut f, 20, "six") && !full_shows(mut f, 20, "two")
+    }
+}
+
+test "opening cards and thoughts lays the rows out again, whatever drew last" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.with_prefix("full")?
+        defer d.close()?
+        let f = Full { on: true, log: d.join("transcript")?, keys: full_keys() }
+        f.note_down("\u{1e}shut\n\u{1d}\u{1f}open\n\u{1d}\u{1c}thought\n\u{1d}end\n")
+        let note: str = ""
+        assert full_shows(mut f, 80, "shut") && !full_shows(mut f, 80, "thought")
+        let _ = f.take(std.bytes.of_str("\u{f}"), mut note)
+        assert full_shows(mut f, 80, "open") && !full_shows(mut f, 80, "shut")
+        let _ = f.take(std.bytes.of_str("\u{14}"), mut note)
+        assert full_shows(mut f, 80, "thought")
+        // During a turn other rows are put in between; two presses come back to
+        // the state of the last frame, whose rows are gone by then.
+        let _ = f.take(std.bytes.of_str("\u{f}"), mut note)
+        f.rows = f.laid(79)
+        let _ = f.take(std.bytes.of_str("\u{f}"), mut note)
+        assert full_shows(mut f, 80, "open") && !full_shows(mut f, 80, "shut")
+    }
+}
+
+test "the talk after an answer and the frame after it have the same rows" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.with_prefix("full")?
+        defer d.close()?
+        let f = Full { on: true, log: d.join("transcript")? }
+        f.note_down("one\ntwo\n\n")
+        assert f.follow(80, 24) == "\u{1b}[H\u{1b}[2Jone\u{1b}[0m\r\ntwo\u{1b}[0m\r\n"
+        assert f.rows == f.laid(79) && full_shows(mut f, 80, "two")
+    }
+}
+
+test "a line is cut at the edge with its colours, letters of two columns whole" {
+    assert full_rows("", 8) == []
+    assert full_rows("\r\n\n", 8) == []
+    assert full_rows("\r\rab\r\n", 8) == ["ab\u{1b}[0m"]
+    assert full_rows("12345678", 8) == ["12345678\u{1b}[0m"]
+    assert full_rows("123456789", 8) == ["12345678\u{1b}[0m", "9\u{1b}[0m"]
+    assert full_rows("1234567漢x", 8) == ["1234567\u{1b}[0m", "漢x\u{1b}[0m"]
+    assert full_rows("12345\u{1b}[31m6789\u{1b}[0mab", 8) == ["12345\u{1b}[31m678\u{1b}[0m", "\u{1b}[31m9\u{1b}[0mab\u{1b}[0m"]
+    assert full_rows("a\n\u{1b}[2m\n", 8) == ["a\u{1b}[0m"]
+    assert shown_of("a\u{1e}b\u{1d}c\u{1f}d\u{1d}e\u{1c}f\u{1d}g", false, false, false) == "abceg"
+    assert shown_of("a\u{1e}b\u{1d}c\u{1f}d\u{1d}e\u{1c}f\u{1d}g", true, true, false) == "acdefg"
+}
+
+test "a line far longer than a row is broken at each width" {
+    let out: Vec<str> = []
+    wrapped("abcdefghij", 4, mut out)
+    assert out == ["abcd\u{1b}[0m", "efgh\u{1b}[0m", "ij\u{1b}[0m"]
+    out.clear()
+    wrapped("ab cdefg", 8, mut out)
+    wrapped("abcd", 4, mut out)
+    assert out == ["ab cdefg\u{1b}[0m", "abcd\u{1b}[0m"]
+}

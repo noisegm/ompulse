@@ -1,0 +1,14 @@
+namespace agent
+
+test "each term adds for the name and for the lines that have it, once per file" {
+    let files: Vec<Ranked> = [Ranked { path: "src/Parse.rs", score: 1.0 }, Ranked { path: "b.rs", score: 0.0 }, Ranked { path: "c.rs", score: 0.0 }]
+    let lower = ["src/parse.rs", "b.rs", "c.rs"]
+    // Two files hit: a term tells 8/3; a file counts at most 20 of its lines.
+    add_term(mut files, lower, "parse", [Ranked { path: "b.rs", score: 5.0 }, Ranked { path: "src/Parse.rs", score: 40.0 }])
+    let tells = 8.0 / 3.0
+    assert files[0].score == 1.0 + (3.0 + tells * 5.0)
+    assert files[1].score == tells * 2.0
+    assert files[2].score == 0.0
+    add_term(mut files, lower, "zzz", [])
+    assert files[1].score == tells * 2.0
+}

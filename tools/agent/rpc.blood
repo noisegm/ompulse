@@ -177,9 +177,12 @@ fn Rpc.wrong(mut r: Rpc, id: str, command: str, why: str, code: str = "") needs 
     r.answer(id, command, false, ",\"error\":${quote(why)}${if code.is_empty() { "" } else { ",\"code\":\"$code\"" }}")?
 }
 
+/// The host left this kind of event out.
+fn Rpc.unheard(r: Rpc, kind: str) -> bool { r.filtered && !r.events.contains(kind) }
+
 /// A session event, unless the host left this kind out.
 fn Rpc.event(mut r: Rpc, kind: str, more: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
-    if r.filtered && !r.events.contains(kind) { return }
+    if r.unheard(kind) { return }
     let frame = "{\"type\":\"$kind\"$more}"
     if !r.v2 && frame.len() + 1 > RPC_FRAME {
         r.line(if kind == "agent_end" { "{\"type\":\"agent_end\",\"messages\":[],\"messageCount\":${r.fresh.len()},\"yielded\":true,\"isTerminal\":true}" } else { "{\"type\":\"rpc_frame_error\",\"event\":\"$kind\",\"error\":\"too long for protocol 1\"}" })?
@@ -240,9 +243,10 @@ fn Rpc.reply_now(r: Rpc, stop: str) -> str needs { std.sys.Clock } {
 }
 
 fn Rpc.update(mut r: Rpc, kind: str, index: u64, more: str) needs { Machine, std.sys.Stdio } fails { std.sys.IoError } {
-    let message = r.reply_now("stop")
-    let partial = if r.delta_only { "" } else { ",\"partial\":$message" }
-    let shown = if r.delta_only { "{\"role\":\"assistant\"}" } else { message }
+    // The whole reply is written out only for a host that gets it.
+    if r.unheard("message_update") { return }
+    let shown = if r.delta_only { "{\"role\":\"assistant\"}" } else { r.reply_now("stop") }
+    let partial = if r.delta_only { "" } else { ",\"partial\":$shown" }
     r.event("message_update", ",\"messageId\":\"msg-${r.message}\",\"message\":$shown,\"assistantMessageEvent\":{\"type\":\"$kind\",\"contentIndex\":$index$more$partial}")?
 }
 

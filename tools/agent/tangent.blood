@@ -37,7 +37,8 @@ priv fn tangents_ended(crew: str) -> Vec<str> needs { Machine } {
     let out: Vec<str> = []
     for e in std.sys.Fs.list(crew) ?? [] {
         let folder = std.path.join(crew, e.name)
-        if !(e.kind is .Dir) || (std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { continue }
+        // `Shop.tangent` names them `tan-N`: no other helper's files are looked at.
+        if !(e.kind is .Dir) || !e.name.contains("tan-") || (std.sys.Fs.exists(std.path.join(folder, "told")) ?? true) { continue }
         if !tangent_in(folder).is_empty() && !at_work(folder) { out.push(e.name.clone()) }
     }
     out.sort()

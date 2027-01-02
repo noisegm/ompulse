@@ -211,29 +211,54 @@ priv fn Shop.find_lit(s: Shop, query: str, names: [str]) -> Vec<f64> needs { Mac
     spot_scores(spot_answer(set, state, "find", names, [("line", "The source file that implements this is `")], lit_seconds(set))?, "line", names.len())?
 }
 
+/// Adds to each file what one term tells of it: its name, and the lines of it
+/// that have the term, counted in `here`. `lower` is the files' paths lowered.
+priv fn add_term(mut files: Vec<Ranked>, lower: [str], term: str, here: [Ranked]) {
+    // A word in few files tells more than one in many.
+    let tells = std.num.clamp(8.0 / (here.len().to_f64() + 1.0), 0.5, 6.0)
+    let lines: std.Map<str, f64> = std.Map.new()
+    for h in here {
+        let had = lines.get_cloned(h.path) ?? 0.0
+        let _ = lines.insert(h.path.clone(), had + tells * (1.0 + std.num.min(h.score, 20.0) / 5.0))
+    }
+    for k in 0..files.len() {
+        let named = if lower[k].contains(term) { 3.0 } else { 0.0 }
+        files[k].score += named + (lines.get_cloned(files[k].path) ?? 0.0)
+    }
+}
+
+/// What `code-index` is asked to find the lines with a term.
+priv fn term_words(term: str, under: str, no_sync: bool) -> Vec<str> {
+    let words: Vec<str> = ["grep", "--limit", "1000", "--regex"]
+    if no_sync { words.push("--no-sync") }
+    if !under.is_empty() { words.push("--path"); words.push(under.clone()) }
+    words.push("--")
+    words.push("(?i)${exactly(term)}")
+    words
+}
+
 /// Stage one and two: the files by their words, then by their names.
-priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bool, terms: [str], mut asked: FindAsked) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
-    let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, "file", hidden, true)? if !find_passes_over(p)]
+priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bool, terms: [str], mut asked: FindAsked, mut far: Outside) -> (Vec<Ranked>, u64) needs { Machine } fails { Failed } {
+    let files: Vec<Ranked> = [Ranked { path: p.clone(), score: 0.0 } for p in s.tool_files(if under.is_empty() { "**" } else { under }, mut far, "file", hidden, true)? if !find_passes_over(p)]
     let listed = files.len()
-    for term in terms {
-        let words: Vec<str> = ["grep", "--limit", "1000", "--regex"]
-        if !under.is_empty() { words.push("--path"); words.push(under.clone()) }
-        words.push("--")
-        words.push("(?i)${exactly(term)}")
+    // Lowered once for all the terms.
+    let lower: Vec<str> = [std.text.lower(f.path) for f in files]
+    let knows = true
+    for k in 0..terms.len() {
+        let term = terms[k].clone()
+        // The first has just looked through the whole checkout for changes.
+        let said = try s.index(term_words(term, under, k > 0 && knows))
+        let refused = said is .Err(e) && e.why.contains("argument '--no-sync'")
+        // A `code-index` from before that flag looks for changes each time.
+        if refused { knows = false; said = try s.index(term_words(term, under, false)) }
         let here: Vec<Ranked> = []
-        for line in std.text.lines(s.index(words)?) {
+        for line in std.text.lines(said?) {
             let at = std.text.find(line, ":") ?? continue
             let path = line[0..at].clone()
             if here.is_empty() || here[here.len() - 1].path != path { here.push(Ranked { path, score: 0.0 }) }
             here[here.len() - 1].score += 1.0
         }
-        // A word in few files tells more than one in many.
-        let tells = std.num.clamp(8.0 / (here.len().to_f64() + 1.0), 0.5, 6.0)
-        for k in 0..files.len() {
-            let gain = if std.text.lower(files[k].path).contains(term) { 3.0 } else { 0.0 }
-            for h in here { if h.path == files[k].path { gain += tells * (1.0 + std.num.min(h.score, 20.0) / 5.0) } }
-            files[k].score += gain
-        }
+        add_term(mut files, lower, term, here)
     }
     std.Vec.sort_by(mut files) { x, y => (y.score * 1_000_000.0).to_i64().cmp((x.score * 1_000_000.0).to_i64()) }
     let top: Vec<Ranked> = []
@@ -253,7 +278,7 @@ priv fn Shop.find_ranked(s: Shop, judge: str, query: str, under: str, hidden: bo
     (top, listed)
 }
 
-pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.find(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     if !s.finds() { fail Failed { why: "there is no tool find: it needs a judge (find.enabled or find.verifyModel)" } }
     let a = given<Seek>("find", input)?
     if std.text.trim(a.query).is_empty() { fail Failed { why: "find needs a query" } }
@@ -261,7 +286,7 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
     let asked = FindAsked { until: std.sys.Clock.wall().ns + most_ms.to_i64() * 1_000_000 }
     let terms = terms_of(a.query, a.grep_keywords)
     let under = std.text.trim_matches(if a.path == "/" || a.path == "." { "" } else { a.path }, "/")
-    let named = !under.is_empty() && s.run(["/bin/test", "-f", under.clone()], 10)?.code == 0
+    let named = !under.is_empty() && s.tests("-f", under, mut far)?
     let listed: u64 = 1
     let read: u64 = 0
     let passages: Vec<Passage> = []
@@ -271,7 +296,7 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
     let verifier = if checks.is_empty() { judge.clone() } else { kept_home(s.root, "no_judge", judge, checks) }
     if named {
         // A file named is judged whole, or not at all.
-        let text = s.text_of(under)?
+        let text = s.text_in(under, mut far)?
         let lines: Vec<str> = [l.clone() for l in std.text.lines(text)]
         passages = find_windows(under.clone(), lines, terms)
         let long = false
@@ -279,8 +304,8 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         if text.len() > FIND_WHOLE || passages.len() > FIND_VERIFY || long { fail Failed { why: "find cannot judge the whole explicit file: $under is over 320 KB, ${FIND_VERIFY} passages of 8 KB, or has a longer line; use grep" } }
         read = 1
     } else {
-        if !under.is_empty() && s.run(["/bin/test", "-d", under.clone()], 10)?.code != 0 { fail Failed { why: "Path not found: ${a.path}" } }
-        let (top, all) = s.find_ranked(judge, a.query, under, a.hidden, terms, mut asked)?
+        if !under.is_empty() && !s.tests("-d", under, mut far)? { fail Failed { why: "Path not found: ${a.path}" } }
+        let (top, all) = s.find_ranked(judge, a.query, under, a.hidden, terms, mut asked, mut far)?
         listed = all
         // The two best by their words, then by their names.
         let order: Vec<Ranked> = []
@@ -291,7 +316,7 @@ pub fn Shop.find(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         let sketched: Vec<Passage> = []
         for f in order {
             if read >= FIND_FILES { break }
-            let got = try s.text_of(f.path)
+            let got = try s.text_in(f.path, mut far)
             let .Ok(text) = got else { continue }
             if text.is_empty() { continue }
             read += 1

@@ -1,0 +1,53 @@
+namespace agent
+
+// When Codex is asked again which tool servers the person has.
+
+test "Codex is asked for its servers once, and again when a setting changed" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody } {
+        let dir = std.test.TempDir.with_prefix("codex")?
+        defer dir.close()?
+        let home = std.path.join(dir.path(), "home")
+        let root = std.path.join(dir.path(), "top/work")
+        for d in [home.clone(), std.path.join(root, ".codex")] { std.sys.Fs.make_dir_all(d)? }
+        // `sh mcp list ..` runs this file, which stands for Codex.
+        std.sys.Fs.write_atomic(std.path.join(root, "mcp"), "echo x >>asked; cat says")?
+        std.sys.Fs.write_atomic(std.path.join(root, "says"), "[{\"name\":\"notes\"}]")?
+        let asked = std.path.join(root, "asked")
+        let others = std.path.join(root, ".codex/config.toml")
+        let own = std.path.join(home, "config.toml")
+        let host: std.sync.Shared<std.sync.Mutex<Hosted>> = std.sync.Shared.new_mutex(Hosted {})
+        defer std.sync.Shared.release_mutex_with(move host) { move h => ext_drop(move h) }
+        provide { Addons.Held(host) } {
+            assert codex_others("/bin/sh", root, home) == .Some(["notes"])
+            assert codex_others("/bin/sh", root, home) == .Some(["notes"])
+            assert (file_text(asked) ?? "") == "x\n"
+
+            std.sys.Fs.write_atomic(own, "[mcp_servers.one]")?
+            std.sys.Fs.write_atomic(std.path.join(root, "says"), "[{\"name\":\"one\"}]")?
+            assert codex_others("/bin/sh", root, home) == .Some(["one"])
+            // Another name of the same length.
+            std.sys.Fs.write_atomic(own, "[mcp_servers.two]")?
+            std.sys.Fs.write_atomic(std.path.join(root, "says"), "[{\"name\":\"two\"}]")?
+            assert codex_others("/bin/sh", root, home) == .Some(["two"])
+            std.sys.Fs.write_atomic(others, "[mcp_servers.here]")?
+            std.sys.Fs.write_atomic(std.path.join(root, "says"), "[{\"name\":\"two\"},{\"name\":\"here\"}]")?
+            assert codex_others("/bin/sh", root, home) == .Some(["two", "here"])
+            assert codex_others("/bin/sh", root, home) == .Some(["two", "here"])
+            assert (file_text(asked) ?? "") == "x\nx\nx\nx\n"
+
+            // An answer that is none is not kept, nor does it bring back an old one.
+            std.sys.Fs.write_atomic(others, "broken")?
+            std.sys.Fs.write_atomic(std.path.join(root, "says"), "no")?
+            assert codex_others("/bin/sh", root, home) is .None
+            assert codex_others("/bin/sh", root, home) is .None
+            assert (file_text(asked) ?? "").len() == 12
+
+            // Settings further up may count or not: asked each time.
+            std.sys.Fs.write_atomic(std.path.join(root, "says"), "[]")?
+            std.sys.Fs.make_dir_all(std.path.join(dir.path(), "top/.codex"))?
+            std.sys.Fs.write_atomic(std.path.join(dir.path(), "top/.codex/config.toml"), "")?
+            for _ in 0..2 { assert codex_others("/bin/sh", root, home) is .Some(_) }
+            assert (file_text(asked) ?? "").len() == 16
+        }
+    }
+}

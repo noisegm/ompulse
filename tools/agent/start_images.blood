@@ -35,8 +35,8 @@ priv fn Shop.start_seen(s: Shop, mime: str, data: str, question: str) -> str nee
 }
 
 /// `read FILE?q=QUESTION`: the answer about the picture, not the picture.
-pub fn Shop.asked_about(s: Shop, path: str, question: str) -> str needs { Machine } fails { Failed } {
-    let whole = s.read_any(path)?
+pub fn Shop.asked_about(s: Shop, path: str, question: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    let whole = s.read_any(path, mut far)?
     let p = picture_in(whole) ?? fail Failed { why: "?q= asks about a picture, and $path is none" }
     s.start_seen(p.0, p.1, question)?
 }
@@ -193,7 +193,7 @@ priv fn start_linked(set: Settings, message: str, me: str) -> str needs { Machin
 pub fn Mind.outgoing(m: Mind, c: Choice, messages: [str]) -> (Vec<str>, bool) needs { Machine } {
     // Whatever went by the other checks does not leave as it is.
     let veil = veil_of(".")
-    let all: Vec<str> = [veil.hide(x) for x in messages]
+    let all: Vec<str> = veil.hide_all(messages)
     let media = false
     for x in all {
         if x.contains("\"type\":\"image_url\"") || x.contains("\"url\":\"data:") { media = true; break }

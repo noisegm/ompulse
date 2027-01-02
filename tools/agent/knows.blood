@@ -402,31 +402,71 @@ priv const OMP_DEFAULTS: str = "{\"chat\":{\"think\":\"high\",\"inline_tool_desc
 priv const PROJECT_MAY: [str; 6] = ["think", "context", "todo", "titles", "check", "tidy"]
 
 priv fn settings_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
+    settings_read(path, [])?
+}
+
+/// The same; with `groups`, only those of its outermost fields, which is most
+/// of the work saved where one setting is asked for.
+priv fn settings_read(path: str, groups: [str]) -> std.json.Value needs { std.sys.Fs } fails { Failed } {
     let text = std.sys.Fs.read_text(path) ?? return .Null
-    let read = try std.json.Value.parse(text)
-    match read { .Ok(v) => v.clone(), .Err(_) => fail Failed { why: "$path is not JSON" } }
+    let read = try std.json.Value.parse(if groups.is_empty() { text } else { only_groups(text, groups) ?? text })
+    match move read { .Ok(v) => v, .Err(_) => fail Failed { why: "$path is not JSON" } }
+}
+
+/// The object in `text` with only these fields, as they are written and in
+/// their order. None where it is not one whole object: then all of it is read,
+/// and that says what is wrong.
+pub fn only_groups(text: str, groups: [str]) -> Option<str> {
+    let bytes: [u8] = text
+    let at = std.json.Cursor.new(bytes)
+    let out: str = "{"
+    while true {
+        match (try at.next_field()) {
+            .Ok(.Some(f)) => {
+                for g in groups {
+                    if !f.key_eq(g) { continue }
+                    let raw = f.value.raw() ?? return .None
+                    out.push("${if out.len() > 1 { "," } else { "" }}${std.json.encode(g)}:${std.text.from_utf8_lossy(raw)}")
+                    break
+                }
+            },
+            .Ok(.None) => break,
+            .Err(_) => return .None,
+        }
+    }
+    // The fields say nothing of what comes after the object.
+    if !at.at_end() { return .None }
+    out.push("}")
+    .Some(out)
 }
 
 pub fn settings(root: str, profile: str) -> Settings needs { std.sys.Fs, std.sys.Env } fails { Failed } {
+    settings_of(root, profile, [])?
+}
+
+/// The settings, with only these groups of every file, or all without any.
+pub fn settings_of(root: str, profile: str, groups: [str]) -> Settings needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     let ours = settings_folder()
     let name = if profile.is_empty() { std.sys.Env.var("AGENT_PROFILE") ?? "" } else { profile.clone() }
     if name.contains("/") { fail Failed { why: "a profile is a name, not a path" } }
     let path = std.path.join(ours, "profiles/$name.json")
     if !name.is_empty() && !(std.sys.Fs.exists(path) ?? false) { fail Failed { why: "there is no profile $name: $path" } }
     let given = std.json.Value.parse(std.sys.Env.var("AGENT_OVERLAY") ?? "") ?? std.json.Value.Null
-    Settings { chat_window: std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1"), run: given, own: with_folder_roles(settings_file(std.path.join(ours, "config.json"))?, root), profile: if name.is_empty() { .Null } else { settings_file(path)? }, project: if project_ignored() { .Null } else { settings_file(std.path.join(root, ".agent/config.json"))? } }
+    let own = with_folder_roles(settings_read(std.path.join(ours, "config.json"), groups)?, root)
+    Settings { chat_window: std.sys.Env.var("BTERM_CHAT_WINDOW") == .Some("1"), run: given, own, profile: if name.is_empty() { .Null } else { settings_read(path, groups)? }, project: if project_ignored() { .Null } else { settings_read(std.path.join(root, ".agent/config.json"), groups)? } }
 }
 
 /// The models a person gave roles to for one folder, over those for all. They
 /// are kept in the person's own settings, by the folder's path, never in a file
 /// of the folder.
-priv fn with_folder_roles(own: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+priv fn with_folder_roles(move own: std.json.Value, root: str) -> std.json.Value needs { std.sys.Fs } {
+    if own.get_view("folderRoles") is .None { return own }
     let kept = dig(own, ["folderRoles", std.sys.Fs.resolve(root) ?? root.clone()])
-    if !kept.is_object() { return own.clone() }
+    if !kept.is_object() { return own }
     let roles = dig(own, ["modelRoles"])
     let out: str = if roles.is_object() { roles.encode() } else { "{}" }
     for name in names_in(kept) { out = changed(std.json.Value.parse(out) ?? std.json.Value.Null, name, .Some(dig(kept, [name.clone()]).encode())) }
-    std.json.Value.parse(changed(own, "modelRoles", .Some(out))) ?? own.clone()
+    std.json.Value.parse(changed(own, "modelRoles", .Some(out))) ?? own
 }
 
 /// `modelRoleStorage: project`.

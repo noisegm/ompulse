@@ -93,11 +93,30 @@ priv fn has_parts(file: str) -> bool {
     false
 }
 
-priv fn Shop.there(s: Shop, path: str) -> bool needs { Machine } fails { Failed } { s.run(["/bin/test", "-e", path.clone()], 10)?.code == 0 }
+/// The file of `file:lines`, where it can be read the short way. The name as
+/// it is written must already have been found not to exist.
+pub fn plain_selection(asked: str) -> Option<str> {
+    if asked.contains(";") { return .None }
+    let p = picked(asked)
+    if p.conflicts || p.path == asked || !plain_candidate(p.path) { return .None }
+    .Some(p.path.clone())
+}
+
+/// `regular_text`, but not for a file named without an ending that starts as a
+/// program does.
+priv fn Shop.plain_text(s: Shop, path: str, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
+    let got: Option<str> = s.regular_text(path, mut far)?
+    if got is .Some(text) && ending(path).is_empty() && program_start(text) { return .None }
+    got
+}
+
+priv fn Shop.there(s: Shop, path: str, mut far: Outside) -> bool needs { Machine } fails { Failed } { s.tests("-e", path, mut far)? }
 
 /// What a path is when it is neither a file nor a folder: reading it could
 /// wait for ever, and writing it is not writing a file.
-pub fn Shop.special(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
+pub fn Shop.special(s: Shop, path: str, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
+    // The worker knows a file, a folder and nothing; the rest is asked in full.
+    if far.file_request(s, "kind", path, "")? is .Some(_) { return .None }
     let ran = s.run(["/bin/bash", "-c", KIND_OF, "kind", path.clone()], 10)?
     let said = std.text.trim(ran.text)
     if said.is_empty() { .None } else { .Some(said.clone()) }
@@ -121,10 +140,10 @@ priv fn Shop.read_each(s: Shop, a: ReadCall, mut far: Outside) -> str needs { Ma
 }
 
 /// The one file of the project whose path ends in this one.
-priv fn Shop.ending_in(s: Shop, path: str) -> Option<str> needs { Machine } fails { Failed } {
+priv fn Shop.ending_in(s: Shop, path: str, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
     let tail = if path.starts_with("./") { path[2..path.len()].clone() } else { path.clone() }
     if tail.is_empty() || tail.starts_with("/") || tail.starts_with("~") { return .None }
-    let found = [f.clone() for f in s.tool_files("")? if f.ends_with("/$tail")]
+    let found = [f.clone() for f in s.tool_files("", mut far)? if f.ends_with("/$tail")]
     if found.len() == 1 { .Some(found[0].clone()) } else { .None }
 }
 
@@ -152,45 +171,49 @@ priv fn merged_ranges(given_ranges: [(u64, u64)]) -> Vec<(u64, u64)> {
 
 pub fn Shop.read_call(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<ReadCall>("read", input)?
-    if (try std.text.find(a.path, "?q=")) is .Ok(at) && s.run(["/bin/test", "-e", a.path.clone()], 10)?.code != 0 && !a.path.contains("://") {
-        return s.asked_about(a.path[0..at].clone(), a.path[at + 3..a.path.len()].clone())?
+    if (try std.text.find(a.path, "?q=")) is .Ok(at) && !s.tests("-e", a.path, mut far)? && !a.path.contains("://") {
+        return s.asked_about(a.path[0..at].clone(), a.path[at + 3..a.path.len()].clone(), mut far)?
     }
     let p = Selected { path: a.path.clone(), ranges: [] }
     let resolved: str = ""
     // A managed Mac reads the selected text in one confined operation.
     let guarded = guarded_files()
-    let regular: Option<str> = if !guarded && plain_candidate(a.path) { s.regular_text(a.path, mut far)? } else { .None }
+    let regular: Option<str> = if !guarded && plain_candidate(a.path) { s.plain_text(a.path, mut far)? } else { .None }
+    let there = regular is .Some(_) || guarded || s.there(a.path, mut far)?
+    // With the selector taken off, most paths are an ordinary file too. One
+    // that is not falls through to the probes below.
+    if !there && plain_selection(a.path) is .Some(file) { regular = s.plain_text(file, mut far)? }
     if regular is .Some(_) || guarded { p = picked(a.path) }
-    else if !s.there(a.path)? {
+    else if !there {
         p = picked(a.path)
         let colon = place(a.path, ":", 0) ?? a.path.len()
         let file = a.path[0..colon].clone()
-        let parted = colon < a.path.len() && has_parts(file) && s.there(file)?
+        let parted = colon < a.path.len() && has_parts(file) && s.there(file, mut far)?
         let remote = (place(a.path, "://", 0) ?? a.path.len()) < (place(a.path, ";", 0) ?? a.path.len())
         if !parted && !remote && a.path.contains(";") { return s.read_each(a, mut far)? }
         // Media positions include zero and fractional seconds, unlike line numbers.
-        if colon < a.path.len() && media_kind(file) != "" && s.there(file)? {
-            if s.special(file)? is .Some(kind) { fail Failed { why: "Cannot read '$file': it is $kind, not a regular file or directory." } }
-            return s.read_any(a.path)?
+        if colon < a.path.len() && media_kind(file) != "" && s.there(file, mut far)? {
+            if s.special(file, mut far)? is .Some(kind) { fail Failed { why: "Cannot read '$file': it is $kind, not a regular file or directory." } }
+            return s.read_any(a.path, mut far)?
         }
-        if !parted && !p.path.contains("://") && !s.there(p.path)? {
+        if !parted && !p.path.contains("://") && !s.there(p.path, mut far)? {
             let last = std.text.rfind(a.path, ":") ?? a.path.len()
-            if last < a.path.len() && s.there(a.path[0..last].clone())? {
+            if last < a.path.len() && s.there(a.path[0..last].clone(), mut far)? {
                 if bad_selector(a.path[last + 1..a.path.len()].clone()) is .Some(why) { fail Failed { why } }
             }
-            if s.ending_in(p.path)? is .Some(found) {
+            if s.ending_in(p.path, mut far)? is .Some(found) {
                 resolved = "[Path '${p.path}' not found; resolved to '$found' via suffix match]\n"
                 p.path = found
             }
         }
     }
-    if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}")? }
+    if p.conflicts { return s.conflicts("{\"path\":${std.json.encode(p.path)}}", mut far)? }
     let whole = if regular is .Some(data) { data.clone() } else if guarded { s.text_of(p.path)? } else {
-        if s.special(p.path)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
-        s.read_any(p.path)?
+        if s.special(p.path, mut far)? is .Some(kind) { fail Failed { why: "Cannot read '${p.path}': it is $kind, not a regular file or directory." } }
+        s.read_any(p.path, mut far)?
     }
     if !guarded && whole.starts_with(PICTURE) { return whole }
-    if !guarded && regular is .None && s.is_folder(p.path)? { return "$resolved$whole" }
+    if !guarded && regular is .None && s.is_folder(p.path, mut far)? { return "$resolved$whole" }
     if !p.raw {
         for k in 0..std.num.min(whole.len(), 8_000) {
             if whole.byte(k) == 0 { return "$resolved[${p.path} is a binary file; `${p.path}:raw` reads it as text]" }
@@ -235,7 +258,8 @@ pub fn Shop.read_call(s: Shop, input: str, mut far: Outside) -> str needs { Mach
             done = k
             k += 1
         }
-        if filed && k > r.0 { s.saw(p.path, whole, r.0, k - 1) }
+        // A raw read in this mode is recorded too, though it prints no tag.
+        if filed && mode == "hashline" && k > r.0 { s.saw(p.path, whole, r.0, k - 1) }
     }
     if done < n && !(p.raw && p.ranges.len() > 0) { out.push("[${n - done} more lines, from ${done + 1}]\n") }
     out

@@ -1,0 +1,236 @@
+namespace agent
+
+// A model server on this computer is asked over a plain socket. Starting curl
+// takes longer than such a server takes to answer, and it is started anew for
+// each request of a turn. Everything that leaves the computer, or that the
+// person set curl up for, still goes through curl.
+
+/// One request to a server on this computer, and what it has answered so far.
+pub struct Direct {
+    sock: i32
+    /// As it came, and without its framing.
+    raw: std.bytes.Bytes
+    got: std.bytes.Bytes
+    /// Where the head of the answer is kept, as `curl -D` keeps it.
+    head_file: str
+    status: u64 = 0
+    chunked: bool = false
+    /// How much is left of a chunk, or of an answer that told its length.
+    left: Option<u64> = .None
+    ended: bool = false
+    /// Said after the rest, in the words of curl: they decide on trying again.
+    trouble: str = ""
+    began: i64
+    heard_at: i64
+    idle_seconds: u64
+    total_seconds: u64
+}
+
+/// The port and the rest of an address on this computer; none for any other.
+pub fn direct_address(url: str) -> Option<(u16, str, str)> {
+    if !url.starts_with("http://") { return .None }
+    let rest = url[7..url.len()].clone()
+    // curl reads these itself: a name, a pattern or a part it does not send.
+    for x in ["@", "[", "]", "{", "}", "#", "\\", " ", "\r", "\n", "\t"] { if rest.contains(x) { return .None } }
+    let slash = place(rest, "/", 0) ?? rest.len()
+    let host = rest[0..slash].clone()
+    if host.contains("?") { return .None }
+    let road: str = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let colon = place(host, ":", 0) ?? host.len()
+    if !one_of(["127.0.0.1", "localhost"], std.text.lower(host[0..colon])) { return .None }
+    let port: u16 = if colon == host.len() { 80 } else { std.num.parse_u16(host[colon + 1..host.len()]) ?? return .None }
+    .Some((port, host, road))
+}
+
+/// The headers among lines for curl; none if it is told anything else.
+pub fn direct_heads(lines: str) -> Option<str> {
+    let out: str = ""
+    for line in std.text.lines(lines) {
+        if line.is_empty() { continue }
+        if !line.starts_with("header = \"") || !line.ends_with("\"") || line.len() < 12 { return .None }
+        let head = line[10..line.len() - 1].clone()
+        if head.contains("\\") || head.contains("\"") || head.contains("\r") { return .None }
+        let colon = place(head, ":", 0) ?? return .None
+        // Without a value curl takes a header away.
+        if std.text.trim(head[colon + 1..head.len()]).is_empty() { return .None }
+        if one_of(["host", "connection", "content-length", "transfer-encoding", "expect"], std.text.lower(std.text.trim(head[0..colon]))) { return .None }
+        out.push("$head\r\n")
+    }
+    .Some(out)
+}
+
+/// The person told curl how to reach servers: a proxy, or a file of its own.
+priv fn curl_is_set_up() -> bool needs { Machine } {
+    for name in ["http_proxy", "all_proxy", "ALL_PROXY"] { if !(std.sys.Env.var(name) ?? "").is_empty() { return true } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let files: Vec<str> = [std.path.join(home, ".curlrc"), std.path.join(home, ".config/curlrc"), std.path.join(home, ".config/.curlrc")]
+    for name in ["CURL_HOME", "XDG_CONFIG_HOME"] {
+        if std.sys.Env.var(name) is .Some(at) && !at.is_empty() { files.push(std.path.join(at, ".curlrc")); files.push(std.path.join(at, "curlrc")) }
+    }
+    for file in files { if (try std.sys.Fs.stat(file)) is .Ok(_) { return true } }
+    false
+}
+
+/// Sends the request, if its server is one to ask directly and is there.
+pub fn Mind.ask_direct(m: Mind, c: Choice, body: str, key: str) -> Option<Direct> needs { Machine } {
+    if c.place.native || c.place.name == "apple" || guarded_files() { return .None }
+    let (port, host, road) = direct_address(c.road(true)) ?? return .None
+    let heads = direct_heads("header = \"Content-Type: application/json\"\n${c.place.signs(key)}") ?? return .None
+    if curl_is_set_up() { return .None }
+    let head_file = std.path.join(m.desk, "response.headers")
+    let _ = try std.sys.Fs.remove(head_file)
+    // curl also says best why nobody is there.
+    // By name, IPv6 is tried first, as curl does.
+    let six: Option<i32> = if std.text.lower(host).starts_with("localhost") { dialled("::1", port) } else { .None }
+    let sock = six ?? dialled("127.0.0.1", port) ?? return .None
+    let now = std.sys.Clock.wall().ns
+    let d = Direct {
+        sock, raw: std.bytes.Bytes.new(), got: std.bytes.Bytes.new(), head_file, began: now, heard_at: now
+        idle_seconds: m.how.retry.idle_seconds
+        total_seconds: if m.how.retry.total_seconds > 0 { m.how.retry.total_seconds } else { 1800 }
+    }
+    let agent: str = if std.text.lower(heads).contains("user-agent:") { "" } else { "User-Agent: ompulse\r\n" }
+    let accept: str = if std.text.lower("\n$heads").contains("\naccept:") { "" } else { "Accept: */*\r\n" }
+    let all = std.bytes.Bytes.new()
+    all.push_str("POST $road HTTP/1.1\r\nHost: $host\r\n$agent$accept${heads}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    all.push_str(body)
+    let sent: u64 = 0
+    while sent < all.len() && !Halt.asked() && !d.late() {
+        // A server that refuses may answer before it has heard everything.
+        let n = gave(sock, all, sent) ?? break
+        sent += n
+        if n > 0 { d.heard_at = std.sys.Clock.wall().ns } else { direct_wait(sock, std.os.POLLOUT, 80) }
+    }
+    .Some(d)
+}
+
+/// Waits for the socket, `most` milliseconds at the longest.
+priv fn direct_wait(sock: i32, what: i16, most: i32) needs { std.os.Libc } {
+    let fds: std.os.PollBatch = std.os.poll_batch(sock, what)
+    let _ = try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), most)
+}
+
+/// Whether it took too long, or was silent for too long.
+priv fn Direct.late(mut d: Direct) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    if now - d.began > d.total_seconds.to_i64() * 1_000_000_000 {
+        d.trouble = "curl: (28) Operation timed out after ${d.total_seconds} seconds"
+    } else if d.idle_seconds > 0 && now - d.heard_at > d.idle_seconds.to_i64() * 1_000_000_000 {
+        d.trouble = "curl: (28) Operation too slow. Less than 1 bytes/sec transferred the last ${d.idle_seconds} seconds"
+    } else { return false }
+    d.ended = true
+    true
+}
+
+/// The next line of the answer; none at its end, or when the person stops it.
+pub fn Direct.line(mut d: Direct, mut v: View, by: i64) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let seen: u64 = 0
+    while true {
+        // A held frame of the dock is shown in time, however the lines come.
+        let wait = v.frame_wait(80_000_000)?
+        if first_line(mut d.got, mut seen) is .Some(line) { return .Some(line) }
+        if d.ended {
+            if d.got.len() > 0 { return .Some(rest_of(mut d.got)) }
+            if d.trouble.is_empty() { return .None }
+            let why = d.trouble.clone()
+            d.trouble = ""
+            return .Some(why)
+        }
+        if !while_waiting(d.got.len(), mut v, by, 0)? { return .None }
+        if d.late() { continue }
+        match came(d.sock, mut d.raw) {
+            .Some => { d.heard_at = std.sys.Clock.wall().ns; d.unpack(false) },
+            .End => d.unpack(true),
+            .Nothing => direct_wait(d.sock, std.os.POLLIN, (wait / 1_000_000).to_i32()),
+        }
+    }
+    .None
+}
+
+priv fn Direct.stop(mut d: Direct, why: str) { d.ended = true; d.trouble = why.clone() }
+
+/// Takes the framing off what came. `closed` says that nothing more will.
+priv fn Direct.unpack(mut d: Direct, closed: bool) needs { std.sys.Fs } {
+    while d.status < 200 {
+        let end = direct_head_end(d.raw) ?? {
+            if closed { d.stop("curl: (52) Empty reply from server") } else if d.raw.len() > 1_048_576 { d.stop("curl: (56) Too large response headers") }
+            return
+        }
+        let head = std.text.from_utf8_lossy(d.raw.view_range(0, end))
+        d.raw.consume(end)
+        let words: Vec<str> = [x.clone() for x in std.text.split(std.text.lines(head)[0], " ")]
+        if !head.starts_with("HTTP/1.") || words.len() < 2 { d.stop("curl: (1) Received a reply that is not HTTP/1"); return }
+        d.status = std.num.parse_u64(std.text.trim(words[1])) ?? 0
+        if d.status < 100 { d.stop("curl: (1) Received a reply without a status"); return }
+        // One that only says to go on comes before the answer.
+        if d.status < 200 { continue }
+        let _ = try std.sys.Fs.write_atomic(d.head_file, std.bytes.of_str(head))
+        for line in std.text.lines(head) {
+            let colon = place(line, ":", 0) ?? continue
+            let value = std.text.trim(line[colon + 1..line.len()])
+            match std.text.lower(line[0..colon]) {
+                "transfer-encoding" => d.chunked = std.text.lower(value).contains("chunked"),
+                "content-length" => d.left = .Some(std.num.parse_u64(value) ?? { d.stop("curl: (8) Invalid Content-Length"); return }),
+                _ => {},
+            }
+        }
+        if d.chunked { d.left = .None }
+    }
+    if d.chunked { d.unchunk() } else {
+        let n = std.num.min(d.left ?? d.raw.len(), d.raw.len())
+        d.got.push_bytes(d.raw.view_range(0, n))
+        d.raw.consume(n)
+        if d.left is .Some(all) { d.left = .Some(all - n); if all == n { d.ended = true } } else if closed { d.ended = true }
+    }
+    if closed && !d.ended { d.stop("curl: (18) transfer closed with outstanding read data remaining") }
+    if d.ended && d.trouble.is_empty() && d.status >= 400 { d.trouble = "curl: (22) The requested URL returned error: ${d.status}" }
+}
+
+priv fn Direct.unchunk(mut d: Direct) {
+    while !d.ended {
+        if d.left is .Some(n) {
+            // The line that ends a chunk is part of it here.
+            if n > 2 {
+                let some = std.num.min(n - 2, d.raw.len())
+                if some == 0 { return }
+                d.got.push_bytes(d.raw.view_range(0, some))
+                d.raw.consume(some)
+                d.left = .Some(n - some)
+                continue
+            }
+            if d.raw.len() < 2 { return }
+            if d.raw.view_of()[0] != 13 || d.raw.view_of()[1] != 10 { d.stop("curl: (56) Malformed encoding found in chunked-encoding"); return }
+            d.raw.consume(2)
+            d.left = .None
+        }
+        let end = std.bytes.find_byte(d.raw, 0, d.raw.len(), '\n')
+        if end == d.raw.len() {
+            if end > 16_384 { d.stop("curl: (56) Malformed encoding found in chunked-encoding") }
+            return
+        }
+        let told = std.text.from_utf8_lossy(d.raw.view_range(0, end))
+        let digits = std.text.trim(told[0..place(told, ";", 0) ?? told.len()])
+        let size: Option<u64> = try std.num.parse_u64_radix(digits, 16)
+        let n = size ?? { d.stop("curl: (56) Malformed encoding found in chunked-encoding"); return }
+        d.raw.consume(end + 1)
+        // Nothing that may follow the last chunk is used.
+        if n == 0 { d.ended = true } else if n > 1_073_741_824 { d.stop("curl: (56) Too large chunk") } else { d.left = .Some(n + 2) }
+    }
+}
+
+priv fn direct_head_end(b: std.bytes.Bytes) -> Option<u64> {
+    let x = b.view_of()
+    for k in 3..x.len() { if x[k] == 10 && x[k - 1] == 13 && x[k - 2] == 10 && x[k - 3] == 13 { return .Some(k + 1) } }
+    .None
+}
+
+test "only plain addresses of this computer are asked directly" {
+    assert direct_address("http://127.0.0.1:8080/v1/chat/completions") == .Some((8080, "127.0.0.1:8080", "/v1/chat/completions"))
+    assert direct_address("http://localhost/v1") == .Some((80, "localhost", "/v1"))
+    for url in ["https://127.0.0.1/v1", "http://127.0.0.1.example.com/v1", "http://localhost@example.com/v1", "http://192.168.1.2/v1", "http://[::1]:80/v1", "http://127.0.0.1:99999/v1"] { assert direct_address(url) is .None }
+}
+
+test "anything but plain headers is left to curl" {
+    assert direct_heads("header = \"A: b\"\nheader = \"C: d: e\"\n") == .Some("A: b\r\nC: d: e\r\n")
+    for line in ["cert = \"x\"", "header = \"A:\"", "header = \"A;\"", "header = \"A: \\\"b\\\"\"", "header = \"Host: x\""] { assert direct_heads(line) is .None }
+}

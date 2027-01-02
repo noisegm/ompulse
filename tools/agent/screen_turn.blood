@@ -7,12 +7,12 @@ namespace agent
 pub fn Full.holds(f: Full) -> bool { f.on && (f.up > 0 || f.marked || f.marking || f.searching || f.hinting) }
 
 /// The newest rows, with the cursor where the answer goes on.
-priv fn Full.newest(f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
-    let rows = f.laid(cols - 1)
+priv fn Full.newest(mut f: Full, cols: u64, high: u64) -> str needs { std.sys.Fs } {
+    f.refresh(cols - 1)
     let ended = (file_text(f.log) ?? "").ends_with("\n")
     let room = if ended && high > 1 { high - 1 } else { high }
-    let from = if rows.len() > room { rows.len() - room } else { 0 }
-    let shown: Vec<str> = [rows[k].clone() for k in from..rows.len()]
+    let from = if f.rows.len() > room { f.rows.len() - room } else { 0 }
+    let shown: Vec<str> = [f.rows[k].clone() for k in from..f.rows.len()]
     "\u{1b}[H\u{1b}[2J${std.text.join(shown, "\r\n")}${if ended { "\r\n" } else { "" }}"
 }
 
@@ -29,10 +29,10 @@ pub fn View.scrolls(mut v: View) needs { std.os.Libc, std.sys.Stdio, std.sys.Tty
     v.shown = now
     let cols = columns()
     let high = screen_rows()
-    let rows = v.full.laid(cols - 1)
+    let had = v.full.rows.len()
+    v.full.refresh(cols - 1)
     // What is looked at stays put while more arrives below it.
-    if v.full.up > 0 && rows.len() > v.full.rows.len() { v.full.up += rows.len() - v.full.rows.len() }
-    v.full.rows = rows
+    if v.full.up > 0 && v.full.rows.len() > had { v.full.up += v.full.rows.len() - had }
     v.full.high = if high > 1 { high - 1 } else { 1 }
     let cards = v.full.cards
     let thoughts = v.full.thoughts

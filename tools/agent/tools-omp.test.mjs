@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, withoutHostLearning } from "./chat-bench.mjs";
 
 import { answers, config, offered, file, judge, put, run } from "./tools-bench.mjs";
 
@@ -413,6 +413,7 @@ test("context_notes replaces its notebook, and manage_skill and learn take omp's
       ],
     ],
     { autolearn: { enabled: true } },
+    withoutHostLearning,
   );
   assert.ok(offered(l).some((f) => f.name === "learn"));
   assert.match(said[0], /No context notes/);

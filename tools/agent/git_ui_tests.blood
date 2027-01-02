@@ -1,0 +1,131 @@
+namespace agent
+
+// The screen of `agent git` in a repository made for each test.
+
+priv fn ui_git(root: str, words: [str]) needs { Machine } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    for w in ["-C", root.clone(), "-c", "user.name=a", "-c", "user.email=a@a.test", "-c", "commit.gpgsign=false"] { std.sys.arg(mut cmd, w.clone()) }
+    for w in words { std.sys.arg(mut cmd, w.clone()) }
+    let r = talk(cmd, "")?
+    if r.code != 0 { fail Failed { why: r.note.clone() } }
+}
+
+priv fn ui_script(path: str, text: str) needs { Machine } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\n$text\n"))?
+    let cmd = std.sys.command("/bin/chmod")
+    for w in ["755", path.clone()] { std.sys.arg(mut cmd, w.clone()) }
+    let _ = talk(cmd, "")?
+}
+
+priv fn ui_lines(path: str) -> u64 needs { std.sys.Fs } { std.text.lines(std.sys.Fs.read_text(path) ?? "").len() }
+
+/// Five changed files; `reads` in `.git` gets two lines for each difference that
+/// Git is asked for, one for each side.
+priv fn repo_of_five(root: str) needs { Machine } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    ui_git(root, ["init", "-q", "-b", "main"])?
+    let names: Vec<str> = ["a.js", "b.js", "c.js", "d.js", "e.js"]
+    for n in names { put(root, n, "let one = 1\nlet two = 2\nlet three = 3\n\nlet five = 5\n")? }
+    put(root, ".gitattributes", "*.js diff=counted\n")?
+    ui_git(root, ["add", "."])?
+    ui_git(root, ["commit", "-qm", "one"])?
+    ui_script(std.path.join(root, ".git/conv"), "echo x >> '$root/.git/reads'; cat \"$$1\"")?
+    ui_git(root, ["config", "diff.counted.textconv", "'$root/.git/conv'"])?
+    for n in names { put(root, n, "let one = 1\nlet $n = \"漢字 and a line that is a good deal longer than one half of the screen is wide\"\nlet three = 3\nlet four = 4\n\nlet five = 5\n")? }
+}
+
+@timeout(ms: 300000)
+test "the keys that arrive together read one difference, that of the file they end on" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("gu")?
+        defer d.close()?
+        let root = d.join("p")?
+        repo_of_five(root)?
+        let reads = std.path.join(root, ".git/reads")
+        let g = Gu { root: root.clone(), rev: "" }
+        g.again()?
+        g.cursor = 2
+        let _ = try std.sys.Fs.remove(reads)
+        let down = "\u{1b}[B"
+        assert gu_press_all(mut g, "$down$down$down")
+        assert ui_lines(reads) == 2
+        assert !g.due && g.files[g.items[g.chosen].file ?? 99].path == "d.js"
+        assert g.cursor == 1 && g.rows[2].text.contains("d.js")
+        // Back up, and into the difference: its keys need it at once.
+        let _ = try std.sys.Fs.remove(reads)
+        assert gu_press_all(mut g, "\u{1b}[A\u{1b}[A\r${down}\u{1b}[<65;1;1M")
+        assert ui_lines(reads) == 2
+        assert g.in_diff && g.cursor == 3 && g.rows[2].text.contains("b.js")
+        // A key that acts on a file acts on the one the keys before it led to.
+        assert gu_press_all(mut g, "\t${down}s")
+        assert g.staged_files() == ["c.js"]
+        // Nothing to move to reads nothing.
+        g.chosen = g.items.len() - 1
+        let _ = try std.sys.Fs.remove(reads)
+        assert gu_press_all(mut g, down) && ui_lines(reads) == 0
+        assert !gu_press_all(mut g, "${down}q")
+    }
+}
+
+priv fn Gu.staged_files(g: Gu) -> Vec<str> { [f.path.clone() for f in g.files if f.staged] }
+
+/// The screen drawn from what is kept and drawn from nothing are the same.
+priv fn drawn_alike(mut g: Gu, cols: u64, rows: u64) -> bool {
+    let fresh = g.clone()
+    fresh.painted_for = .None
+    let scroll = g.scroll
+    let a = g.draw(cols, rows)
+    fresh.scroll = scroll
+    a == fresh.draw(cols, rows)
+}
+
+@timeout(ms: 300000)
+test "the kept difference is painted anew for each thing that changes it" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("gu")?
+        defer d.close()?
+        let root = d.join("p")?
+        repo_of_five(root)?
+        let g = Gu { root, rev: "" }
+        g.again()?
+        let down = "\u{1b}[B"
+        for keys in ["\u{1b}[B", "\r", "\u{1b}[B\u{1b}[B", "w", "\u{1b}[B", "v", "v", "\u{1b}[B", "v", "w", "v", "b", "\t", "\u{1b}[B", "\r\u{1b}[1;2B", "s", "r", "t", "?", "x", "G"] {
+            assert gu_press_all(mut g, keys)
+            assert drawn_alike(mut g, 100, 12)
+            assert drawn_alike(mut g, 100, 12)
+            assert drawn_alike(mut g, 140, 9)
+        }
+        // While only the cursor moves, what was painted stays.
+        g.in_diff = true
+        g.cursor = 0
+        let _ = g.draw(100, 12)
+        g.painted[0].0 = "kept"
+        assert gu_press_all(mut g, "$down\u{1b}[A") && g.draw(100, 12).contains("kept")
+        assert gu_press_all(mut g, "r") && !g.draw(100, 12).contains("kept")
+    }
+}
+
+@timeout(ms: 300000)
+test "the lines of a new file are counted once it is the one shown" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("gu")?
+        defer d.close()?
+        let root = d.join("p")?
+        std.sys.Fs.make_dir_all(root)?
+        ui_git(root, ["init", "-q", "-b", "main"])?
+        let long = "a-name-that-is-too-long-for-the-side.txt"
+        put(root, long, "one\ntwo")?
+        put(root, "b.txt", "one\ntwo\nthree\n")?
+        std.sys.Fs.write(std.path.join(root, "c.bin"), [255, 10, 254, 10])?
+        let g = Gu { root, rev: "" }
+        g.again()?
+        // Only the first is shown.
+        assert g.files.len() == 3 && g.files[0].added == 2 && g.files[1].added == 0
+        let drawn = g.draw(100, 12)
+        assert drawn.contains(" $long  +2 −0")
+        // The name has the whole width of the side, and no count.
+        assert drawn.contains("│▎? ${long[0..30]}\u{1b}[K")
+        assert gu_press_all(mut g, "\u{1b}[B") && g.draw(100, 12).contains(" b.txt  +3 −0")
+        assert gu_press_all(mut g, "\u{1b}[B") && g.draw(100, 12).contains(" c.bin  +0 −0")
+    }
+}

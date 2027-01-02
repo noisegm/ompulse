@@ -12,26 +12,41 @@ priv const PICTURES: [str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "heic", "t
 priv const PAPERS: [str; 7] = ["doc", "docx", "rtf", "odt", "html", "htm", "webarchive"]
 priv const ARCHIVES: [str; 9] = ["zip", "jar", "war", "ear", "apk", "tar", "tgz", "gz", "whl"]
 priv const TABLES: [str; 3] = ["db", "sqlite", "sqlite3"]
+/// Names without an ending that are kept for text files.
+priv const BARE_TEXTS: [str; 17] = ["Makefile", "makefile", "GNUmakefile", "Dockerfile", "Containerfile", "LICENSE", "LICENCE", "COPYING", "NOTICE", "README", "CHANGELOG", "CODEOWNERS", "Gemfile", "Rakefile", "Procfile", "Brewfile", "Jenkinsfile"]
 
 /// Only plain text candidates can skip the general reader's format and directory probes.
 pub fn plain_candidate(path: str) -> bool {
     if path.contains(":") || path.contains(";") || path.contains("?") || path.contains(".so.") { return false }
     let kind = ending(path)
-    !kind.is_empty() && !one_of(PICTURES, kind) && media_kind(path).is_empty() &&
+    // Any other name without an ending may be a folder or a program.
+    if kind.is_empty() { return one_of(BARE_TEXTS, std.path.file_name(path) ?? "") }
+    !one_of(PICTURES, kind) && media_kind(path).is_empty() &&
         !one_of(PAPERS, kind) && !one_of(ARCHIVES, kind) && !one_of(TABLES, kind) &&
         !one_of(["pdf", "pptx", "xlsx", "so", "o", "dylib", "exe", "dll", "sys", "efi", "bin", "out", "elf"], kind)
 }
 
+/// Whether text may be the start of a program, which has its own reader: its
+/// first bytes are those of one, or are not plain ASCII.
+pub fn program_start(text: str) -> bool {
+    if text.starts_with("MZ") || text.starts_with("\u{7f}ELF") { return true }
+    for k in 0..std.num.min(text.len(), 4) { if text.byte(k) >= 128 { return true } }
+    false
+}
+
 /// A file, or part of one, as text for the model. Everything runs inside the
 /// limits, so this reaches nothing a command could not.
-pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
-    if path.starts_with("local://") { return s.read_any(s.local_path(path))? }
+pub fn Shop.read_any(s: Shop, path: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
+    if path.starts_with("local://") { return s.read_any(s.local_path(path), mut far)? }
     if place(path, "://", 0) is .Some(at) { return s.read_far(path[0..at].clone(), path)? }
     // `archive.zip:inner/file` and `data.db:table`, unless there is such a file.
     let file = path.clone()
     let part: str = ""
-    if place(path, ":", 0) is .Some(at) && s.run(["/bin/test", "-e", path.clone()], 10)?.code != 0 { file = path[0..at].clone(); part = path[at + 1..path.len()].clone() }
-    if s.is_folder(file)? { return s.told(["/bin/bash", "-c", "cd -- \"$$1\" && ls -lAhp | awk 'NR>1{s=$$5; $$1=$$2=$$3=$$4=$$5=$$6=$$7=$$8=\"\"; sub(/^ +/,\"\"); print $$0 \"\\t\" s}' | head -500", "ls", file])? }
+    if place(path, ":", 0) is .Some(at) && !s.tests("-e", path, mut far)? { file = path[0..at].clone(); part = path[at + 1..path.len()].clone() }
+    if s.is_folder(file, mut far)? {
+        if s.blood_tool(["bls", file.clone()], mut far)? is .Some(ran) && ran.code == 0 { return ran.text.clone() }
+        return s.told(["/bin/bash", "-c", "cd -- \"$$1\" && ls -lAhp | awk 'NR>1{s=$$5; $$1=$$2=$$3=$$4=$$5=$$6=$$7=$$8=\"\"; sub(/^ +/,\"\"); print $$0 \"\\t\" s}' | head -500", "ls", file])?
+    }
     let kind = ending(file)
     if one_of(PICTURES, kind) { return s.picture(file)? }
     let medium = media_kind(file)
@@ -50,10 +65,10 @@ pub fn Shop.read_any(s: Shop, path: str) -> str needs { Machine } fails { Failed
     if one_of(TABLES, kind) { return s.table(file, part)? }
     // Only names that a program or library goes by are looked into.
     if (kind.is_empty() || one_of(["so", "o", "dylib", "exe", "dll", "sys", "efi", "bin", "out", "elf"], kind) || file.contains(".so.")) && s.is_program(file)? { return s.read_program(file, part)? }
-    s.text_of(path)?
+    s.text_in(path, mut far)?
 }
 
-pub fn Shop.is_folder(s: Shop, path: str) -> bool needs { Machine } fails { Failed } { s.run(["/bin/test", "-d", path.clone()], 10)?.code == 0 }
+pub fn Shop.is_folder(s: Shop, path: str, mut far: Outside) -> bool needs { Machine } fails { Failed } { s.tests("-d", path, mut far)? }
 
 /// What a command prints, when it succeeds.
 pub fn Shop.told(s: Shop, words: [str]) -> str needs { Machine } fails { Failed } {
@@ -169,37 +184,60 @@ pub fn Shop.table(s: Shop, path: str, part: str) -> str needs { Machine } fails 
 priv struct Glob { pattern: str = "", path: str = "", kind: str = "file", limit: u64 = 200, newest: bool = true, gitignore: bool = true, hidden: bool = true }
 
 /// Names of files, without those Git ignores.
+/// Every file of the checkout in the order of its name, but for those of `.git`.
+/// With `gitignore`, Git says which are not ignored, if this is a checkout of its.
+priv fn Shop.all_files(s: Shop, gitignore: bool, mut far: Outside) -> Vec<str> needs { Machine } fails { Failed } {
+    if gitignore {
+        let git = s.run(["/bin/bash", "-c", "exec git ls-files -co --exclude-standard -z 2>/dev/null"], 60)?
+        if git.code == 0 {
+            let out: Vec<str> = []
+            for f in std.text.split(git.text, "\0") { if !f.is_empty() { out.push(f.clone()) } }
+            out.sort()
+            out.dedup()
+            return out
+        }
+    }
+    let list = s.blood_tool(["bfind"], mut far)? ?? s.run(["/bin/bash", "-c", "find . -type f -not -path '*/.git/*' | sed 's/^..//' | sort"], 60)?
+    [l.clone() for l in std.text.lines(list.text)]
+}
+
 /// The files, or folders, that fit one of the patterns, with `;` between them.
-pub fn Shop.tool_files(s: Shop, wanted: str, kind: str = "file", hidden: bool = true, gitignore: bool = true) -> Vec<str> needs { Machine } fails { Failed } {
+pub fn Shop.tool_files(s: Shop, wanted: str, mut far: Outside, kind: str = "file", hidden: bool = true, gitignore: bool = true) -> Vec<str> needs { Machine } fails { Failed } {
     let patterns: Vec<str> = []
     for p in std.text.split(wanted, ";") {
         let one = std.text.trim(p)
         if !one.is_empty() { patterns.push(if one == "." || one == "/" { "**" } else { one }) }
     }
     if patterns.is_empty() { patterns.push("**") }
-    let ignored = "git ls-files -co --exclude-standard -z 2>/dev/null | tr '\\0' '\\n' | sort -u || true; git rev-parse --git-dir >/dev/null 2>&1 || find . -type f -not -path '*/.git/*' | sed 's/^..//'"
-    let every = "find . -type f -not -path '*/.git/*' | sed 's/^..//' | sort"
-    let list = s.run(["/bin/bash", "-c", if gitignore { ignored } else { every }], 60)?
+    fitting_names(s.all_files(gitignore, mut far)?, kind, hidden, patterns)
+}
+
+/// Of the files listed, the names wanted: the files themselves, or each of
+/// their folders once, in the order first seen.
+pub fn fitting_names(listed: [str], kind: str, hidden: bool, patterns: [str]) -> Vec<str> {
     let found: Vec<str> = []
-    for f in std.text.lines(list.text) {
+    // Files are listed once already; only folders repeat.
+    let folders: std.Map<str, bool> = std.Map.new()
+    for f in listed {
         let name = if kind == "folder" { std.path.parent(f) ?? "" } else { f.clone() }
-        if name.is_empty() || found.contains(name) && kind == "folder" { continue }
+        if name.is_empty() || kind == "folder" && folders.contains(name) { continue }
         if !hidden && (name.starts_with(".") || name.contains("/.")) { continue }
         // A folder or a file named as it is stands for what is under it.
         let fits_one = false
         for p in patterns { if glob_fits(p, name) || name.starts_with("$p/") { fits_one = true } }
         if !fits_one { continue }
+        if kind == "folder" { let _ = folders.insert(name.clone(), true) }
         found.push(name)
     }
     found
 }
 
-pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.glob(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<Glob>("glob", input)?
     if a.limit == 0 { fail Failed { why: "limit must be a positive integer" } }
     // omp puts the pattern in `path`; several with `;` between them.
     let wanted: str = if a.pattern.is_empty() { a.path.clone() } else { a.pattern.clone() }
-    let found = s.tool_files(wanted, a.kind, a.hidden, a.gitignore)?
+    let found = s.tool_files(wanted, mut far, a.kind, a.hidden, a.gitignore)?
     // A name without wildcards that fits nothing and is nowhere was mistyped.
     let missing: Vec<str> = []
     let asked: u64 = 0
@@ -210,7 +248,7 @@ pub fn Shop.glob(s: Shop, input: str) -> str needs { Machine } fails { Failed } 
         if one == "." || one == "/" || one.contains("*") || one.contains("?") || one.contains("{") || one.contains("[") { continue }
         let fits = false
         for f in found { if glob_fits(one, f) || f.starts_with("$one/") { fits = true; break } }
-        if !fits && s.run(["/bin/test", "-e", one.clone()], 10)?.code != 0 { missing.push(one.clone()) }
+        if !fits && !s.tests("-e", one, mut far)? { missing.push(one.clone()) }
     }
     if !missing.is_empty() && missing.len() == asked { fail Failed { why: "Path not found: ${std.text.join(missing, ", ")}" } }
     let skipped: str = if missing.is_empty() { "" } else { "\nSkipped missing paths: ${std.text.join(missing, ", ")}" }

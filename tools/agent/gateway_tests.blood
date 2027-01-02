@@ -1,0 +1,11 @@
+namespace agent
+
+// What the gateway passes on.
+
+test "a request goes on under the model's name, and a client cannot say who pays" {
+    let v = std.json.Value.parse("{\"user\":\"u\",\"model\":\"far/m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"metadata\":{\"a\":1},\"service_tier\":\"x\",\"safety_identifier\":\"s\",\"prompt_cache_retention\":\"24h\",\"stream\":true}") ?? std.json.Value.Null
+    assert forwarded(v, "m", false) == "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"
+    let all = forwarded(v, "m", true)
+    assert all.starts_with("{\"user\":\"u\",\"model\":\"m\",") && all.contains("\"service_tier\":\"x\"")
+    assert forwarded(std.json.Value.parse("{\"input\":\"x\"}") ?? std.json.Value.Null, "m", false) == "{\"input\":\"x\",\"model\":\"m\"}"
+}

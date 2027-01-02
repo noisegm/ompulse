@@ -10,14 +10,18 @@ pub fn file_tag(text: str) -> str { std.text.upper(std.enc.hex_str(std.crypto.sh
 priv fn Shop.seen_file(s: Shop, path: str) -> str { std.path.join(s.desk(), "seen/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(path)))[0..16]}") }
 
 /// Remembers that lines `from` to `to` of this text were shown.
-pub fn Shop.saw(s: Shop, path: str, text: str, from: u64, to: u64) needs { std.sys.Fs } {
+pub fn Shop.saw(s: Shop, path: str, text: str, from: u64, to: u64) needs { std.sys.Fs } { s.saw_all(path, file_tag(text), [(from, to)]) }
+
+/// The same for several ranges of the text with this tag, in one write.
+pub fn Shop.saw_all(s: Shop, path: str, tag: str, spans: [(u64, u64)]) needs { std.sys.Fs } {
+    if spans.is_empty() { return }
     let at = s.seen_file(path)
-    let tag = file_tag(text)
     let had = file_text(at) ?? ""
     let lines = std.text.lines(had)
-    let kept = if !lines.is_empty() && lines[0] == tag { had } else { "$tag\n" }
+    let kept = if !lines.is_empty() && lines[0] == tag { had.clone() } else { "$tag\n" }
+    for p in spans { kept.push("${p.0} ${p.1}\n") }
     let _ = try std.sys.Fs.make_dir_all(std.path.join(s.desk(), "seen"))
-    let _ = try std.sys.Fs.write_atomic(at, "$kept$from $to\n")
+    let _ = try std.sys.Fs.write_atomic(at, kept)
 }
 
 /// Which lines of this text were shown; none if it was never read.
@@ -95,8 +99,8 @@ priv fn Shop.register_file(s: Shop, name: str) -> str fails { Failed } {
 
 priv struct HashMade { path: str, before: str, after: str, to: str, gone: bool }
 
-priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>) -> HashMade needs { Machine } fails { Failed } {
-    let before = s.editable(part.path)?
+priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>, mut far: Outside) -> HashMade needs { Machine } fails { Failed } {
+    let before = s.editable(part.path, mut far)?
     let tag = file_tag(before)
     let lines = [l.clone() for l in std.text.split(before, "\n")]
     let ended = before.ends_with("\n")
@@ -196,7 +200,7 @@ pub fn Shop.line_edit(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let held: Vec<str> = []
     let named: Vec<(str, Vec<str>)> = []
     let made: Vec<HashMade> = []
-    for part in sections(input)? { made.push(s.lined(part, mut held, mut named)?) }
+    for part in sections(input)? { made.push(s.lined(part, mut held, mut named, mut far)?) }
     let out: Vec<str> = []
     for m in made {
         if m.gone { let _ = s.told(["/bin/rm", "--", m.path.clone()])?; out.push("removed ${m.path}"); continue }

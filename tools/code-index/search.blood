@@ -126,7 +126,29 @@ priv fn by_keyword(mut db: Db, checkout: i64, query: Query) -> Vec<str> needs { 
     out
 }
 
-priv struct Scored { priv score: f32, priv hash: str }
+/// A score and its chunk's hash, kept in place: a string for each vector of a
+/// large shared index cost an allocation apiece.
+priv struct Scored { priv score: f32, priv hash: [u8; 64] }
+
+/// Greater is better: the higher score, then the earlier hash.
+impl std.Eq for Scored { fn eq(a: Scored, b: Scored) -> bool { std.Ord.cmp(a, b) is .Equal } }
+impl std.Ord for Scored {
+    fn unordered(v: Scored) -> bool { false }
+    fn cmp(a: Scored, b: Scored) -> std.Ordering {
+        if a.score > b.score { return .Greater }
+        if a.score < b.score { return .Less }
+        for i in 0..64 {
+            if a.hash[i] != b.hash[i] { return if a.hash[i] < b.hash[i] { .Greater } else { .Less } }
+        }
+        .Equal
+    }
+}
+
+fn Scored.text(s: Scored) -> str {
+    let len: u64 = 0
+    while len < 64 && s.hash[len] != 0 { len += 1 }
+    std.text.from_utf8_lossy(s.hash[0..len])
+}
 
 /// Up to this many files, their own vectors are fetched one by one. Beyond it,
 /// reading all vectors in the order they are stored is faster.
@@ -156,16 +178,22 @@ priv fn by_vector(mut db: Db, checkout: i64, query: Query) -> Vec<str> needs { S
     while db.next(q)? {
         // A vector of another width cannot be compared.
         if q.bytes(1, mut vector.slice_mut(0, target.len())) != target.len() { continue }
-        scored.push(Scored { score: cosine(target, vector), hash: q.text(0) })
+        let score = cosine(target, vector)
+        let hash: [u8; 64] = [0; 64]
+        let _ = q.bytes(0, mut hash)
+        // A vector of zeros has no direction: it goes last.
+        scored.push(Scored { score: if score == score { score } else { -2.0 }, hash })
     }
-    scored.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.hash, b.hash) } }
+    // Only the best are wanted, so the rest is never put in order.
+    let ranked = std.BinaryHeap.from_vec(move scored)
     let out: Vec<str> = []
     // The index is shared, so a vector may belong to another checkout only.
-    for best in scored {
-        if out.len() == DEPTH { break }
+    while out.len() < DEPTH {
+        let .Some(best) = ranked.pop() else { break }
+        let hash = best.text()
         // Copies have the same score, so they are neighbours.
-        if out.len() > 0 && out[out.len() - 1] == best.hash { continue }
-        if first_place(mut db, checkout, best.hash, query.within)? is .Some(_) { out.push(best.hash.clone()) }
+        if out.len() > 0 && out[out.len() - 1] == hash { continue }
+        if first_place(mut db, checkout, hash, query.within)? is .Some(_) { out.push(move hash) }
     }
     out
 }

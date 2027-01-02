@@ -78,15 +78,33 @@ priv fn found_nothing(text: str) -> bool {
     t.len() < 80 && (t.starts_with("no match") || t.starts_with("nothing found") || t.starts_with("no results") || t.starts_with("no files") || t == "[no output]")
 }
 
+/// The call that the result at `k` answers: the nearest before it with its
+/// number. `calls` are those of the message `at`, which was read last; results
+/// in a row are mostly of one message.
+priv fn call_before(messages: [str], k: u64, id: str, mut at: u64, mut calls: Vec<Made>) -> Option<Made> {
+    // As it stands in a message.
+    let word = std.json.encode(id)
+    let j = k
+    while j > 0 {
+        j -= 1
+        if !messages[j].starts_with("{\"role\":\"assistant\"") || !messages[j].contains(word) { continue }
+        if at != j { calls = calls_in(messages[j..j + 1]); at = j }
+        let i = calls.len()
+        while i > 0 { i -= 1; if calls[i].id == id { return .Some(calls[i].clone()) } }
+    }
+    .None
+}
+
 /// Takes out results that no longer say anything: a file that was read again,
 /// and searches that found nothing once the model has seen that.
 pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
     if !c.drop_useless && !c.supersede { return }
-    let calls = calls_in(messages)
+    let calls: Vec<Made> = []
+    let called_at = messages.len()
     let after: u64 = 0
     let seen_since = false
     // Later reads that did give the file.
-    let read: Vec<u64> = []
+    let read: Vec<Made> = []
     let k = messages.len()
     while k > 0 && after <= NEAR {
         k -= 1
@@ -96,18 +114,14 @@ pub fn Compacting.prune(c: Compacting, mut messages: Vec<str>) {
         let size = messages[k].len()
         if messages[k].starts_with("{\"role\":\"tool\"") {
             let (id, text) = answered(messages[k])
-            // The call it answers is the nearest before it with its number.
-            let i = calls.len()
-            while i > 0 && !(calls[i - 1].id == id && calls[i - 1].at < k) { i -= 1 }
-            if i > 0 {
-                i -= 1
+            if call_before(messages, k, id, mut called_at, mut calls) is .Some(call) {
                 let again = false
-                if calls[i].name == "read" {
+                if call.name == "read" {
                     // A later read of the whole file, or of the same part.
-                    for j in read { if calls[j].path == calls[i].path && (calls[j].args == calls[i].args || calls[j].args == "{\"path\":${std.json.encode(calls[i].path)}}") { again = true } }
-                    if !again && !text.starts_with("Failed: ") { read.push(i) }
+                    for r in read { if r.path == call.path && (r.args == call.args || r.args == "{\"path\":${std.json.encode(call.path)}}") { again = true } }
+                    if !again && !text.starts_with("Failed: ") { read.push(call.clone()) }
                 }
-                let new: str = if c.supersede && calls[i].name == "read" && again { SUPERSEDED.clone() } else if c.drop_useless && seen_since && found_nothing(text) { UNEVENTFUL.clone() } else { "" }
+                let new: str = if c.supersede && call.name == "read" && again { SUPERSEDED.clone() } else if c.drop_useless && seen_since && found_nothing(text) { UNEVENTFUL.clone() } else { "" }
                 if !new.is_empty() && (new == UNEVENTFUL || text.len() > new.len()) { messages[k] = result_of(id, new) }
             }
         }

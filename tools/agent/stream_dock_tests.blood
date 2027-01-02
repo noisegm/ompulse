@@ -1,0 +1,165 @@
+namespace agent
+
+// How often the dock of the local engine is redrawn while an answer streams in,
+// and that nothing is left out of it.
+
+priv fn docked() -> View {
+    View { screen: true, thoughts: true, paced: true, dock_seq: 1, local_dock: true, local_stream: OmpStream { turn: 7 } }
+}
+
+priv fn frames_in(wire: str) -> Vec<str> { let all = [x.clone() for x in std.text.split(wire, "\x1b_tsp;f;")]; let _ = try all.remove(0); all }
+
+priv fn last_frame() -> str needs { std.sys.Stdio.CaptureControl } {
+    let all = frames_in(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()))
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+
+priv fn frame_count() -> u64 needs { std.sys.Stdio.CaptureControl } { frames_in(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())).len() }
+
+test "local pieces share a dock frame and a held one is shown when it is due" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            std.sys.Clock.Test.advance(std.time.millis(1000))
+            let v = docked()
+            v.speak("one ")?
+            assert frame_count() == 1 && last_frame().contains("\"text\":\"one \"")
+            std.sys.Clock.Test.advance(std.time.millis(5))
+            v.speak("two ")?
+            v.speak("three")?
+            assert frame_count() == 1
+            // A wait is cut to the time left, and then the frame goes out.
+            assert v.frame_wait(80_000_000)? == 11_000_000
+            assert frame_count() == 1
+            std.sys.Clock.Test.advance(std.time.millis(11))
+            assert v.frame_wait(80_000_000)? == 80_000_000
+            assert frame_count() == 2 && last_frame().contains("\"text\":\"one two three\"")
+            assert v.frame_wait(80_000_000)? == 80_000_000 && frame_count() == 2
+            // The end, a stop and an error all go through `rest`.
+            v.speak(" four")?
+            assert frame_count() == 2
+            v.rest()?
+            assert frame_count() == 3 && last_frame().contains("\"text\":\"one two three four\"") && last_frame().contains("\"state\":\"done\"")
+            assert v.frame_wait(80_000_000)? == 80_000_000 && frame_count() == 3
+        }
+    }
+}
+
+test "a local thought is complete at each frame and the first word of the reply is not held" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            std.sys.Clock.Test.advance(std.time.millis(1000))
+            let v = docked()
+            v.think("héllo ")?
+            std.sys.Clock.Test.advance(std.time.millis(2))
+            v.think("wörld")?
+            assert frame_count() == 1 && last_frame().contains("\"text\":\"héllo \"")
+            // Anything else that is published takes the whole thought along.
+            v.tangent_said("aside")?
+            assert frame_count() == 2 && last_frame().contains("\"text\":\"héllo wörld\"")
+            v.think("!")?
+            v.speak("Yes")?
+            assert frame_count() == 3 && last_frame().contains("\"text\":\"héllo wörld!\"") && last_frame().contains("\"text\":\"Yes\"")
+            assert v.events[0].state == "done" && v.events[2].state == "running"
+            v.rest()?
+            // A thought that is stopped in the middle.
+            v.think("more")?
+            v.think(" of it")?
+            v.rest()?
+            assert last_frame().contains("\"text\":\"more of it\"") && !last_frame().contains("\"state\":\"running\"")
+        }
+    }
+}
+
+test "a reply that comes right after a frame is seen while it is written" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            std.sys.Clock.Test.advance(std.time.millis(1000))
+            let v = docked()
+            v.tangent_said("aside")?
+            v.speak("Short")?
+            assert frame_count() == 2 && last_frame().contains("\"text\":\"Short\"") && last_frame().contains("\"state\":\"running\"")
+            v.speak(" answer.")?
+            assert frame_count() == 2
+            v.rest()?
+            assert last_frame().contains("\"text\":\"Short answer.\"") && !last_frame().contains("\"state\":\"running\"")
+        }
+    }
+}
+
+test "a secret split over local pieces is in no frame, held or not" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+            std.sys.Clock.Test.advance(std.time.millis(1000))
+            let v = docked()
+            v.local_veil = Veil { off: false, key: [1u8, 2u8, 3u8] }
+            v.local_veil.learn("zebra-crossing-at-dawn", "")
+            for piece in ["the word is zeb", "ra-cross", "ing-at", "-dawn", " and more"] {
+                v.think(piece)?
+                std.sys.Clock.Test.advance(std.time.millis(9))
+                v.frame_wait(80_000_000)?
+            }
+            v.rest()?
+            let wire = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+            assert wire.contains("the word is ") && wire.contains(" and more")
+            assert !wire.contains("zeb") && !wire.contains("crossing") && !wire.contains("dawn")
+        }
+    }
+}
+
+test "a program that goes quiet does not keep its last pieces from the dock" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        provide { std.sys.Stdio.Capture } {
+            let v = docked()
+            let child = start(std.sys.argv_command(["/bin/sh", "-c", "printf 'a\\nb\\nc\\n'; sleep 1; printf 'd\\n'"]), .Null)?
+            let got = std.bytes.Bytes.new()
+            let seen: str = ""
+            while (try next_by(mut child, mut got, mut v, 0)) is .Ok(.Some(line)) {
+                // While it slept, the three before were shown.
+                if line == "d" { assert last_frame().contains("\"text\":\"abc\"") }
+                seen.push(line)
+                let _ = try v.speak(line)
+            }
+            child.abort()
+            assert seen == "abcd"
+            v.rest()?
+            assert last_frame().contains("\"text\":\"abcd\"")
+        }
+    }
+}
+
+/// Frames and bytes for `n` pieces of 20 bytes, one each `gap` ms.
+priv fn dock_cost_of(n: u64, gap: u64, paced: bool, thought: bool) -> (u64, u64, u64) needs { Machine, std.sys.Stdio, std.sys.Tty, std.sys.Stdio.CaptureControl, std.sys.Clock.TestControl } fails { Failed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let v = docked()
+    v.paced = paced
+    let from = std.perf.heap_allocs()
+    for k in 0..n {
+        if thought { v.think("twenty bytes of it. ")? } else { v.speak("twenty bytes of it. ")? }
+        std.sys.Clock.Test.advance(std.time.millis(gap.to_i64()))
+        v.frame_wait(80_000_000)?
+    }
+    v.rest()?
+    let allocs = std.perf.heap_allocs() - from
+    (frame_count(), std.sys.Stdio.Capture.stdout_bytes().len(), allocs)
+}
+
+test "a burst costs the dock frames by time and not by piece" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        for thought in [false, true] {
+            for n in [250u64, 1000u64] {
+                for gap in [1u64, 5u64, 20u64] {
+                    let old = (0u64, 0u64, 0u64)
+                    let new = (0u64, 0u64, 0u64)
+                    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                        std.sys.Clock.Test.advance(std.time.millis(1000))
+                        old = dock_cost_of(n, gap, false, thought)?
+                        new = dock_cost_of(n, gap, true, thought)?
+                    }
+                    std.sys.Stdio.eprintln("DOCK thought=$thought pieces=$n gap=${gap}ms frames ${old.0} -> ${new.0} bytes ${old.1} -> ${new.1} allocs ${old.2} -> ${new.2}")
+                    assert old.0 >= n
+                    assert new.0 <= old.0 && (gap >= 16 || new.0 <= n * gap / 16 + 3)
+                }
+            }
+        }
+    }
+}

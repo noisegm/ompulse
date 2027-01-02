@@ -1,0 +1,66 @@
+namespace agent
+
+priv fn code_of(n: u64) -> str {
+    let out: str = ""
+    for f in 0..n {
+        out.push("fn part_$f() {\n")
+        for k in 0..12u64 { out.push("    let v$k = $k\n") }
+        out.push("}\n\n")
+    }
+    out
+}
+
+// The record is kept in one file per path; read it back whole.
+priv fn record(desk: str) -> str needs { std.sys.Fs } {
+    let dir = std.path.join(desk, "seen")
+    let out: str = ""
+    for e in std.sys.Fs.list(dir) ?? [] { out.push(std.sys.Fs.read_text(std.path.join(dir, e.name)) ?? "") }
+    out
+}
+
+test "a summary records what it showed only when the read is tagged" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let tmp = std.test.TempDir.with_prefix("seen")?
+        defer tmp.close()?
+        let s = Shop { root: tmp.path(), scratch: tmp.path(), network: .None, log: tmp.join("desk/log.jsonl")? }
+        let whole = code_of(20)
+        let lines = std.text.lines(whole)
+        assert s.tool_summary("a.rs", whole, lines, true, false)? is .Some(_)
+        assert record(s.desk()) == ""
+        let said: str = s.tool_summary("a.rs", whole, lines, true, true)? ?? ""
+        assert said.starts_with("[a.rs#${file_tag(whole)}]\n")
+        // Every numbered line of the answer is in a recorded range, and no other.
+        let kept = std.text.lines(record(s.desk()))
+        assert kept[0] == file_tag(whole)
+        let recorded: u64 = 0
+        for k in 1..kept.len() {
+            let pair = std.text.split(kept[k], " ")
+            recorded += std.num.parse_u64(pair[1])? - std.num.parse_u64(pair[0])? + 1
+        }
+        let printed: u64 = 0
+        for line in std.text.lines(said) {
+            let at = place(line, ":", 0) ?? continue
+            let n: Option<u64> = try std.num.parse_u64(line[0..at])
+            if n is .Some(_) { printed += 1 }
+        }
+        assert recorded == printed
+        assert kept.len() > 2
+    }
+}
+
+test "ranges recorded at once count as those recorded one by one, and a changed file starts anew" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let tmp = std.test.TempDir.with_prefix("seen")?
+        defer tmp.close()?
+        let s = Shop { root: tmp.path(), scratch: tmp.path(), network: .None, log: tmp.join("desk/log.jsonl")? }
+        let whole = code_of(3)
+        s.saw("a.rs", whole, 1, 2)
+        s.saw_all("a.rs", file_tag(whole), [(4u64, 4u64), (9, 12)])
+        let first = "${file_tag(whole)}\n1 2\n4 4\n9 12\n"
+        assert record(s.desk()) == first
+        s.saw_all("a.rs", file_tag("other"), [])
+        assert record(s.desk()) == first
+        s.saw_all("a.rs", file_tag("other"), [(1u64, 1u64)])
+        assert record(s.desk()) == "${file_tag("other")}\n1 1\n"
+    }
+}

@@ -16,7 +16,7 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BIN, lab } from "./chat-bench.mjs";
+import { BIN, lab, withoutHostLearning } from "./chat-bench.mjs";
 
 const answers = (l) =>
   l.asked
@@ -67,6 +67,76 @@ for (const installed of [true, false]) {
   });
 }
 
+// Stands in for ast-grep: finds a word, and notes how many files each run was
+// given. It changes `restless.ts` before and after it looks.
+const WORD_GREP = String.raw`#!/usr/bin/perl
+use strict;
+my ($pat, $out, @files, @found);
+while (@ARGV) {
+  my $w = shift;
+  if ($w eq "--pattern") { $pat = shift } elsif ($w eq "--rewrite") { $out = shift }
+  elsif ($w eq "--") { @files = @ARGV; last }
+}
+sub get { open my $h, "<", $_[0] or die; local $/; return scalar <$h> }
+sub touch { my $was = get($_[0]); open my $h, ">", $_[0] or die; print $h "//\n$was"; close $h }
+open my $log, ">>", ".runs" or die;
+print $log scalar(@files), "\n";
+close $log;
+for my $f (@files) {
+  touch($f) if $f eq "restless.ts";
+  my $text = get($f);
+  while ($text =~ /\b\Q$pat\E\b/g) {
+    my $at = '{"start":' . $-[0] . ',"end":' . $+[0] . '}';
+    push @found, '{"file":"' . $f . '","text":"' . $pat . '","replacement":"' . $out
+      . '","range":{"byteOffset":' . $at . '},"replacementOffsets":' . $at . '}';
+  }
+  touch($f) if $f eq "restless.ts";
+}
+print "[", join(",", @found), "]\n";
+`;
+const wordGrep = (l, files) => {
+  mkdirSync(join(l.src, "bin"));
+  writeFileSync(join(l.src, "bin/ast-grep"), WORD_GREP, { mode: 0o755 });
+  l.env.PATH = `${join(l.src, "bin")}:/usr/bin:/bin`;
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(l.src, name), text);
+};
+
+test("a rewrite starts ast-grep once per op for all files, and again only for what an op changed", async (t) => {
+  const ops = [
+    { pat: "foo", out: "baz" },
+    { pat: "bar", out: "qux" },
+  ];
+  const l = await lab(t, [
+    { calls: [["ast_edit", { ops, paths: ["*.ts"] }]] },
+    { calls: [["resolve", { reason: "new names" }]] },
+    { say: "done" },
+  ]);
+  const files = { "a.ts": "foo();\n", "b.ts": "bar();\n", "c.ts": "bar(foo);\n", "d.ts": "x;\n" };
+  wordGrep(l, files);
+  await l.pipe("go\n");
+  const [staged, changed] = answers(l);
+  assert.match(staged, /4 replacements in 3 files/);
+  assert.match(changed, /4 changed in 3 files/);
+  const now = Object.keys(files).map((f) => readFileSync(join(l.src, f), "utf8"));
+  assert.deepEqual(now, ["baz();\n", "qux();\n", "qux(baz);\n", "x;\n"]);
+  const runs = readFileSync(join(l.src, ".runs"), "utf8").trim().split("\n").join(" ");
+  assert.equal(runs, "4 4 1 1 4 4 1 1");
+});
+
+test("a rewrite of a file that keeps changing goes by the text that was read", async (t) => {
+  const ops = [{ pat: "foo", out: "baz" }];
+  const l = await lab(t, [
+    { calls: [["ast_edit", { ops, paths: ["*.ts"] }]] },
+    { say: "done" },
+  ]);
+  wordGrep(l, { "quiet.ts": "x;\n", "restless.ts": "foo();\n" });
+  await l.pipe("go\n");
+  const [staged] = answers(l);
+  // Two lines were put before it when it was read, and three when it was asked about alone.
+  assert.match(staged, /restless\.ts[^\n]*\n-3:(1 )?foo\n\+3:(1 )?baz\n/);
+  assert.match(staged, /1 replacements in 1 files/);
+});
+
 test("what is kept is known in the next chat, and can be dropped", async (t) => {
   const l = await lab(t, [
     { calls: [["memory", { action: "keep", text: "Releases go out on Tuesdays" }]] },
@@ -74,6 +144,7 @@ test("what is kept is known in the next chat, and can be dropped", async (t) => 
     { say: "ok" },
     { say: "- The owner wants short answers\nnot this\n- Releases go out on Tuesdays" },
   ]);
+  withoutHostLearning(l);
   await l.pipe("go\n");
   await l.pipe("hello\n/learn\n/memory drop 1\n");
   assert.match(l.asked[2].body.messages[0].content, /- Releases go out on Tuesdays/);

@@ -175,6 +175,20 @@ test "omp transports only permitted inline tool images and respects gallery limi
     assert v.events[3].images.is_empty() && !v.events[3].text.contains("https")
 }
 
+test "the oldest pictures of a long session are let go, but none the terminal still waits for" {
+    let events: Vec<OmpEventBlock> = []
+    for k in 0..5 { events.push(OmpEventBlock { kind: "tool", id: "$k", text: if k == 0 { "" } else { "Plot" }, state: "done", images: ["abcd", "efgh"] }) }
+    let all = events.clone()
+    omp_drop_pictures(mut events, 5, 40)
+    assert std.json.encode(events) == std.json.encode(all)
+    omp_drop_pictures(mut events, 5, 24)
+    assert events.len() == 5 && events[0].images.is_empty() && events[1].images.is_empty() && events[2].images.len() == 2
+    assert events[0].text == "[a picture]\n[a picture]" && events[1].text == "Plot\n[a picture]\n[a picture]"
+    omp_drop_pictures(mut events, 3, 0)
+    assert events[2].images.is_empty() && events[3].images.len() == 2 && events[4].images.len() == 2
+    assert events[1].text == "Plot\n[a picture]\n[a picture]"
+}
+
 test "omp presents Blood MCP edit operations as a diff in the native composer" {
     let v = View { screen: true, root: "/repo" }
     let s = OmpStream { turn: 1 }

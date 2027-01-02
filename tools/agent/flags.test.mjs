@@ -558,6 +558,35 @@ test("find --hidden, --json and -q", async (t) => {
   assert.ok(!names(JSON.parse(manual.out)).includes("retry.js"), manual.out);
 });
 
+test("find also works with a code-index that does not know --no-sync", async (t) => {
+  const l = await lab(t);
+  execFileSync("git", ["init", "-q"], { cwd: l.work });
+  writeFileSync(join(l.work, "retry.js"), "function retryRequest() {}\n");
+  const calls = join(l.root, "calls");
+  const old = join(l.root, "old-index");
+  writeFileSync(
+    old,
+    `#!/bin/sh
+echo "$*" >> '${calls}'
+case "$*" in *--no-sync*) echo "error: unexpected argument '--no-sync' found" >&2; exit 2;; esac
+echo "retry.js:1:function retryRequest() {}"
+`,
+    { mode: 0o755 },
+  );
+  const yes = { content: '{"1":0.9,"2":0.9,"3":0.9,"4":0.9,"5":0.9,"6":0.9}' };
+  l.thinks.calls.push(...Array(8).fill(yes));
+  const words = ["find", "retry request function", "--model", "stand/m", "--json", "-q"];
+  const r = await l.run(words, { CODE_INDEX_BIN: old });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(JSON.parse(r.out).hits.some((h) => h.rel === "retry.js"), r.out);
+  // Refused once, and not asked that way again.
+  const greps = readFileSync(calls, "utf8").split("\n").filter((c) => c.includes(" grep "));
+  assert.deepEqual(
+    greps.map((c) => c.includes("--no-sync")),
+    [false, true, false, false],
+  );
+});
+
 test("--hook and --trusted-extension load an extension", async (t) => {
   const l = await lab(t);
   const file = join(l.work, "hi.js");

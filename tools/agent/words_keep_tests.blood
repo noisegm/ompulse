@@ -1,0 +1,48 @@
+namespace agent
+
+priv fn asked_line(asked: str) -> Exchange { Exchange { asked: asked.clone(), said: "" } }
+
+test "a helper that lasts learns the chat's new lines once, as a new one would" {
+    let old = ["open the door", "close the window"]
+    let h = Habits.of(old)
+    let asked = [asked_line("close the window"), asked_line("close the window"), asked_line("paint the fence"), asked_line("paint the fence")]
+    let newest = h.catch_up(asked, 1, "close the window")
+    let whole = Habits.of(["open the door", "close the window", "paint the fence"])
+    assert newest == "paint the fence"
+    for w in ["open", "the", "door", "close", "window", "paint", "fence"] {
+        assert (h.words.get(w) ?? 0) == (whole.words.get(w) ?? 0)
+    }
+    for text in ["pa", "close the ", "the f"] { assert h.next(text) == whole.next(text) }
+    // A rewound chat is shorter than what was heard.
+    assert h.catch_up([asked_line("a b")], 4, newest) == newest
+}
+
+test "a second helper for a desk leaves at once, and one without a line ends" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("words")?
+        defer t.close()?
+        let desk = t.path().clone()
+        let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "typing"), "{\"n\":1,\"text\":\"hi\",\"at\":2}")
+        let _ = try std.sys.Fs.write_atomic(std.path.join(desk, "typed"), "old")
+        let first = try std.sys.Fs.try_lock_path(std.path.join(desk, "words.lock"))
+        let .Ok(found) = move first else { assert false; return }
+        let .Some(held) = move found else { assert false; return }
+        // With a line waiting and a live owner it would otherwise never return.
+        let before = std.perf.heap_allocs()
+        let went: Option<u8> = try words_alone(desk, "chat-none", desk, Posix.pid(), 0)
+        let allocs = std.perf.heap_allocs() - before
+        assert went == .Some(0)
+        assert allocs < 20
+        assert (std.sys.Fs.read_text(std.path.join(desk, "typed")) ?? "") == "old"
+        held.release()
+
+        let _ = try std.sys.Fs.remove(std.path.join(desk, "typing"))
+        let ended: Option<u8> = try words_alone(desk, "chat-none", desk, Posix.pid(), 1)
+        assert ended == .Some(0)
+        assert !(std.sys.Fs.exists(std.path.join(desk, "typed")) ?? true)
+        // The lock is free again.
+        let again = try std.sys.Fs.try_lock_path(std.path.join(desk, "words.lock"))
+        let .Ok(free) = move again else { assert false; return }
+        match move free { .Some(lock) => lock.release(), .None => assert false }
+    }
+}

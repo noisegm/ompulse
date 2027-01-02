@@ -1,0 +1,24 @@
+namespace agent
+
+test "the next word is by what followed, ties by the alphabet, without copying the history" {
+    let h = Habits.of(["run the tests", "run the tests", "run the build", "run the build", "run a tool"])
+    assert h.next("run the ") == "build"
+    assert h.next("run the te") == "sts"
+    // Once is not yet a habit, unless a word is begun.
+    assert h.next("a ") == ""
+    assert h.next("a to") == "ol"
+    // Of another sentence: by the words alone.
+    assert h.next("done. ru") == "n"
+    assert (h.words.get("run") ?? 0) == 5
+
+    // Words are letters only, and these are too long to be kept inline.
+    let letters = "abcdefghijklmnopqrst"
+    let many: Vec<str> = []
+    for i in 0u64..400 { many.push("the wo${letters[i / 20..i / 20 + 1]}${letters[i % 20..i % 20 + 1]}thatislongerthananinlineone") }
+    let big = Habits.of(many)
+    let before = std.perf.heap_allocs()
+    let got = big.next("the wo")
+    let allocs = std.perf.heap_allocs() - before
+    assert got == "aathatislongerthananinlineone"
+    assert allocs < 100
+}

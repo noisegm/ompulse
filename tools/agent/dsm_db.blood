@@ -240,7 +240,7 @@ priv fn autosave(folder: str) needs { Machine } fails { Failed } {
 }
 
 /// The helpers a script finds: the views of `dsm`, over binutils.
-priv const HELPERS: str = r#"import ast, base64, fcntl, json, os, re, signal, subprocess, sys, time, traceback
+priv const HELPERS: str = r#"import ast, base64, fcntl, json, os, re, select, signal, subprocess, sys, time, traceback
 PATH, FOLDER = sys.argv[1], sys.argv[2]
 NOTES, EDITS = {}, os.path.join(FOLDER, "edits.jsonl")
 def _run(*w): return subprocess.run(w, capture_output=True, text=True, check=True).stdout
@@ -525,14 +525,22 @@ def _ours():
     """Whether no other worker has taken this one's place."""
     try: return os.path.samestat(os.fstat(_held.fileno()), os.stat(ALIVE))
     except OSError: return False
+def _watch():
+    """Waits until something is put in the folder, or a while has passed."""
+    try:
+        at, q = os.open(FOLDER, os.O_RDONLY), select.kqueue()
+        q.control([select.kevent(at, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR, select.KQ_NOTE_WRITE)], 0)
+        return lambda _: q.control(None, 1, 1)
+    # Linux has no kqueue: look often just after use, then less.
+    except (AttributeError, OSError): return lambda since: time.sleep(0.02 if since < 10 else 0.1)
 def _serve(idle):
     global NOTES
     signal.signal(signal.SIGALRM, _late)
-    stop, last = os.path.join(FOLDER, "stop"), time.time()
+    stop, last, rest = os.path.join(FOLDER, "stop"), time.time(), _watch()
     while _ours() and not os.path.exists(stop) and (idle == 0 or time.time() - last < idle):
         asked = sorted(n for n in os.listdir(FOLDER) if n.startswith("req-") and n.endswith(".json"))
         if not asked:
-            time.sleep(0.02)
+            rest(time.time() - last)
             continue
         ask = os.path.join(FOLDER, asked[0])
         try:

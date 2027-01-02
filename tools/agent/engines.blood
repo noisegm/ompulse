@@ -3,9 +3,74 @@ namespace agent
 // Codex and omp in a chat: their answers are shown word by word, and what they
 // do as they do it.
 
+/// The servers Codex listed, and the digest of the settings it took them from.
+@derive(std.Json)
+priv struct CodexListed { of: str = "", names: Vec<str> = [] }
+
+/// The settings in one of Codex's folders, with those an organisation sends.
+/// None when the folder cannot be read.
+priv fn codex_files(folder: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(folder)
+    match listed {
+        .Ok(all) => .Some([std.path.join(folder, e.name) for e in all if e.name.ends_with(".toml") || e.name.starts_with("cloud-")]),
+        .Err(e) => if e.kind is .NotFound { .Some([]) } else { .None },
+    }
+}
+
+/// A digest of all that Codex may take a server from: the settings in `home`,
+/// of this computer and of the project. By their content, since a time can be
+/// set back. None when it cannot be told.
+priv fn codex_settings(program: str, root: str, home: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    // Codex would look for such a folder from the project, and we from here.
+    if !home.starts_with("/") { return .None }
+    let at = std.sys.Fs.resolve(root) ?? return .None
+    let own = std.sys.Fs.resolve(home) ?? return .None
+    let is_now = std.sys.Fs.stat(program) ?? return .None
+    let all: Vec<str> = [program.clone(), "${is_now.len} ${is_now.modified.ns} ${is_now.inode}", at.clone()]
+    for folder in [own.clone(), "/etc/codex", std.path.join(at, ".codex")] {
+        let files = codex_files(folder) ?? return .None
+        for f in files {
+            let bytes = std.sys.Fs.read(f) ?? return .None
+            all.push(f.clone())
+            all.push(std.enc.hex_str(std.crypto.sha256(bytes)))
+        }
+    }
+    // Whether a folder further up counts is up to Codex, so such a project is
+    // asked about each time.
+    let up = at.clone()
+    while up.len() > 1 {
+        up = std.path.parent(up) ?? break
+        let folder = std.path.join(up, ".codex")
+        if (std.sys.Fs.resolve(folder) ?? folder.clone()) == own { continue }
+        let files = codex_files(folder) ?? return .None
+        if !files.is_empty() { return .None }
+    }
+    // Another account may bring the settings of another organisation. What is in
+    // this file is not ours to read.
+    let account = try std.sys.Fs.stat(std.path.join(own, "auth.json"))
+    match account {
+        .Ok(x) => all.push("${x.len} ${x.modified.ns} ${x.inode}"),
+        .Err(e) => if !(e.kind is .NotFound) { return .None },
+    }
+    // What an organisation sets for Codex on a Mac.
+    for folder in [std.path.join(std.sys.Env.var("HOME") ?? "", "Library/Preferences"), "/Library/Preferences", "/Library/Managed Preferences", std.path.join("/Library/Managed Preferences", std.sys.Env.var("USER") ?? "")] {
+        let read = try std.sys.Fs.read(std.path.join(folder, "com.openai.codex.plist"))
+        match read {
+            .Ok(bytes) => { all.push(folder.clone()); all.push(std.enc.hex_str(std.crypto.sha256(bytes))) },
+            .Err(e) => if !(e.kind is .NotFound) { return .None },
+        }
+    }
+    .Some(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(all)))))
+}
+
 /// The person's own tool servers of Codex, which must stay off here. None when
-/// this Codex cannot tell, or one cannot be turned off by its name.
-priv fn codex_others(program: str, root: str) -> Option<Vec<str>> needs { Machine } {
+/// this Codex cannot tell, or one cannot be turned off by its name. Asking takes
+/// a whole start of Codex, so a list is kept while its settings are the same.
+priv fn codex_others(program: str, root: str, home: str) -> Option<Vec<str>> needs { Machine } {
+    // Taken before asking: a change meanwhile makes the next turn ask again.
+    let of = codex_settings(program, root, home) ?? ""
+    let kept = std.json.decode<CodexListed>(Addons.noted("codex servers")) ?? CodexListed {}
+    if !of.is_empty() && kept.of == of { return .Some(kept.names.clone()) }
     let cmd = std.sys.command(program)
     // Discover the same servers the app server will see. Disabling a
     // plugin-only name again creates an entry without a transport.
@@ -20,13 +85,15 @@ priv fn codex_others(program: str, root: str) -> Option<Vec<str>> needs { Machin
     let names = [text_at(x, "name") for x in parts_of(v)]
     // Codex takes a name in a setting as it stands, so these cannot be written.
     for n in names { if n.contains(".") || n.contains("=") || n.contains("\"") { return .None } }
+    Addons.note("codex servers", std.json.encode(CodexListed { of, names: names.clone() }))
     .Some(names)
 }
 
 /// A turn of Codex through its app server, which tells each word as it comes.
 pub fn Mind.codex_live(m: Mind, s: Shop, prompt: str, talk: str, mut v: View) -> Turn needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let program = std.sys.which("codex", .AllowScripts) ?? fail Failed { why: "codex is not installed" }
-    let .Some(others) = codex_others(program, s.root) else { return m.codex_whole(s, prompt, talk, mut v)? }
+    let home = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".codex")
+    let .Some(others) = codex_others(program, s.root, home) else { return m.codex_whole(s, prompt, talk, mut v)? }
     let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "app-server")
     for a in m.codex_limits(s)? { std.sys.arg(mut cmd, a) }
@@ -151,9 +218,12 @@ pub fn Mind.omp_live(m: Mind, s: Shop, prompt: str, talk: str, budget: f64, mut 
     }
     let turn = Turn { said: "", talk: "", cost: 0.0 }
     let asked_at = std.sys.Clock.wall().ns
-    let stream = OmpStream { turn: asked_at }
+    let stream = OmpStream { turn: asked_at, lazy: true }
+    let veil = if v.dock_seq > 0 || v.thoughts { veil_of(v.root) } else { Veil {} }
     v.omp_results = true
-    let went = try hear_omp(mut slot[0], mut turn, mut v, m.until, mut stream, ticket)
+    let went = try hear_omp(mut slot[0], mut turn, mut v, m.until, mut stream, ticket, veil)
+    // However it ended, the thought it was at is kept whole.
+    stream.show_thought(mut v, veil)
     if turn.metered {
         m.count_tokens(turn.usage, asked_at, 0)
         m.note_used(turn.occupied)
@@ -210,17 +280,16 @@ fn Turn.add_omp_usage(mut turn: Turn, usage: std.json.Value) {
     turn.usage.premiumRequests += dig(usage, ["premiumRequests"]).as_f64() ?? 0.0
 }
 
-priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64, mut stream: OmpStream, ticket: str) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until: i64, mut stream: OmpStream, ticket: str, veil: Veil) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let other: str = ""
     let first_answer = true
     let spoke = false
-    let veil = if v.dock_seq > 0 || v.thoughts { veil_of(v.root) } else { Veil {} }
     let frames = OmpFrames {}
     let completed = false
     let settled = false
     while true {
-        if frames.flush_before_read(got.view_of()) { v.publish_events()? }
+        if frames.flush_before_read(got.view_of()) { stream.show_thought(mut v, veil); v.publish_events()? }
         let deadline = if !ticket.is_empty() && until == 0 { std.sys.Clock.wall().ns + 900_000_000_000 } else { until }
         let line = std.text.trim(next_by(mut child, mut got, mut v, 0, deadline)? ?? break)
         if line.is_empty() { continue }
@@ -261,6 +330,7 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
                 continue
             }
         }
+        if !omp_more_thought(e) { stream.show_thought(mut v, veil) }
         if v.dock_seq > 0 && omp_compaction_event(e.type, line) {
             frames = OmpFrames {}
             v.publish_events()?
@@ -281,14 +351,8 @@ priv fn hear_omp(mut child: std.sys.IoChild, mut turn: Turn, mut v: View, until:
                 v.events[i].title = hidden(veil.hide(v.events[i].title))
                 v.events[i].text = hidden(veil.hide(v.events[i].text))
             }
-            // A secret can be split across streamed deltas. Hold its unfinished
-            // suffix until the next snapshot confirms or disproves the match.
-            for i in stream.changed_thoughts {
-                let text = v.events[i].text.clone()
-                let held = if v.events[i].state == "running" { veil.unfinished(text) } else { 0u64 }
-                v.events[i].text = hidden(veil.hide(text[0..text.len() - held].clone()))
-            }
-            if frames.ready(e, now) { v.publish_events()? }
+            for i in stream.changed_thoughts { v.veil_thought(i, veil) }
+            if frames.ready(e, now) { stream.show_thought(mut v, veil); v.publish_events()? }
         }
         match e.type {
             "message_update" => match text_at(e.assistantMessageEvent, "type") {
