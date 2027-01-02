@@ -130,6 +130,28 @@ test("a change is scanned at its head, and a scan without a result is no pass", 
   assert.equal(failed.code, 2, failed.out);
 });
 
+test("what git warns of is not taken for a revision or a file", async (t) => {
+  const l = await repo(t, [{ say: '{"findings": []}' }, { say: "none" }]);
+  writeFileSync(join(l.src, "app.py"), `${APP}print("new")\n`);
+  l.git("commit", "-qam", "second");
+  // Git then prints a line about each thing it does, as it prints warnings.
+  l.env.AGENT_SHOP_ENV = JSON.stringify({ GIT_TRACE: "2" });
+  const r = await scan(l, "--base", "HEAD~1", "--json");
+  assert.equal(r.code, 0, r.err + r.out);
+  const { plan, coverage } = JSON.parse(r.out);
+  assert.equal(plan.base_revision, l.git("rev-parse", "HEAD~1").trim());
+  assert.equal(plan.head_revision, l.git("rev-parse", "HEAD").trim());
+  assert.doesNotMatch(JSON.stringify([plan, coverage, l.asked[0].body.messages]), /trace: /);
+  const working = await repo(t, [{ say: '{"findings": []}' }, { say: "none" }]);
+  writeFileSync(join(working.src, "app.py"), `${APP}print("new")\n`);
+  working.env.AGENT_SHOP_ENV = l.env.AGENT_SHOP_ENV;
+  const changed = await scan(working, "--working", "--json");
+  assert.equal(changed.code, 0, changed.err + changed.out);
+  assert.doesNotMatch(JSON.stringify(working.asked[0].body.messages), /trace: /);
+  const bad = await scan(l, "--base", "nowhere");
+  assert.match(bad.err, /there is no revision nowhere/);
+});
+
 test("the tool plans, starts in the background, reads and records a verdict", async (t) => {
   const l = await repo(t, [REVIEW, CHECK]);
   const env = { AGENT_API_KEY: "k-1" };
