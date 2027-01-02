@@ -1142,6 +1142,8 @@ setTimeout(() => {}, 60_000);
       .split("\n")
       .map(Number)
       .filter((pid) => {
+        // None is written down yet: 0 would stand for this test run itself.
+        if (!pid) return false;
         try {
           return process.kill(pid, 0);
         } catch {

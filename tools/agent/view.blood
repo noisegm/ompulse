@@ -17,6 +17,12 @@ pub struct View {
     priv local_dock: bool = false
     priv local_stream: OmpStream = OmpStream { turn: 0 }
     priv local_veil: Veil = Veil {}
+    /// The thought whose text is behind its pieces until the next frame.
+    priv local_due: Option<u64> = .None
+    /// Whoever passes pieces on asks `frame_wait` before each wait, so that a
+    /// dock frame may be held for the pieces that follow within 16 ms.
+    pub paced: bool = false
+    priv frames: OmpFrames = OmpFrames {}
     /// A terminal, held in raw mode, where a line break needs a return.
     pub screen: bool
     priv paint: Paint = Paint {}
@@ -334,7 +340,7 @@ pub fn View.think(mut v: View, piece: str) needs { Machine, std.sys.Stdio } fail
     if !text.is_empty() { v.tells(Fed { kind: "thought", text: text.clone() }) }
     if !(v.wire is .None) { if !v.hush { v.event("thought", text, "")? }; return }
     if v.thoughts && !v.hush && !v.spoke && !text.is_empty() {
-        if v.local_dock && !v.mute { v.local_thinking(text, false)? }
+        if v.local_dock && !v.mute { v.local_thinking(text)? }
         // In a fullscreen chat they can be folded away again with Ctrl-T.
         v.note_down(MUSE)
         if !v.musing { v.wipe()?; v.musing = true; v.say("\n${tone(THINKING_TEXT, "2")}")? }
@@ -368,10 +374,12 @@ pub fn View.speak(mut v: View, text: str) needs { Machine, std.sys.Stdio, std.sy
     v.all_said.push(text)
     v.voiced(text)
     if v.local_dock && !v.mute {
-        v.local_thinking("", true)?
+        let turned = v.end_local_thought()
+        let blocks = v.events.len()
         let i = v.local_stream.span_index(mut v.events, "reply", "reply", "", omp_millis())
         v.events[i].text.push(plain(text))
-        v.publish_events()?
+        // The first words are not held, however soon they follow a frame.
+        if turned || v.events.len() > blocks { v.publish_events()? } else { v.publish_piece()? }
     }
     if !v.renders.is_empty() {
         if v.held.is_empty() && !v.log.is_empty() { v.before = file_text(v.log) ?? "" }
@@ -428,8 +436,8 @@ pub fn View.rest(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } 
     if !(v.wire is .None) { v.spoke = false; return }
     v.wipe()?
     if v.local_dock && !v.hush && !v.mute {
-        v.local_thinking("", true)?
-        if v.local_stream.finish_span(mut v.events, "reply", omp_millis()) { v.publish_events()? }
+        let thought = v.end_local_thought()
+        if v.local_stream.finish_span(mut v.events, "reply", omp_millis()) || thought { v.publish_events()? }
     }
     // Messages of a turn are read as separate lines.
     if v.spoke { v.all_said.push("\n"); v.voiced("\n") }

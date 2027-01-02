@@ -1,0 +1,21 @@
+namespace agent
+
+test "a spoken call reads the talk again only when it was written" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let t = std.test.TempDir.with_prefix("spoken")?
+        defer t.close()?
+        let path = std.path.join(t.path(), "turns.jsonl")
+        let looked: (u64, i64, u64) = (0, 0, 0)
+        // Not there yet: the old kind of writing is then looked at each time.
+        assert unseen(path, mut looked) && unseen(path, mut looked)
+        let _ = try std.sys.Fs.write_atomic(path, "{\"asked\":\"a\",\"said\":\"b\"}\n")
+        assert unseen(path, mut looked)
+        assert !unseen(path, mut looked)
+        let _ = try std.sys.Fs.write_atomic(path, "{\"asked\":\"a\",\"said\":\"b\"}\n{\"asked\":\"c\",\"said\":\"d\"}\n")
+        assert unseen(path, mut looked)
+        // Rewritten to the same length.
+        let _ = try std.sys.Fs.write_atomic(path, "{\"asked\":\"a\",\"said\":\"b\"}\n{\"asked\":\"e\",\"said\":\"f\"}\n")
+        assert unseen(path, mut looked)
+        assert !unseen(path, mut looked)
+    }
+}

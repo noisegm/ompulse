@@ -1906,6 +1906,21 @@ types in in each of its shapes, and every segment of the status line.
 [VHS](https://github.com/charmbracelet/vhs), which must be on the PATH. The
 drawings are ours, not omp's: omp has more segments and more states for some.
 
+## Searching files
+
+`ompulse bgrep [-i] [-F] [-m COUNT] PATTERN [PATH...]` searches files and
+`ompulse bfind [PATH...]` lists them, both written in Blood. They look at ignored
+files too, and leave out `.git`, links and, in a search, binary files. The `grep`
+and `glob` tools use them when `gitignore` is false, and `glob` and `find` outside
+a Git repository. What is not ignored is searched through `code-index`, also in
+Blood, and listed by Git. `ompulse bls [FOLDER]` shows what is in a folder, as
+`read` does.
+
+On a Mac one confined process of this program stays for all of this, for reading
+and writing files up to 256 KB, and for asking what is at a path, so these tools
+start no program each time. Elsewhere, and for larger or special files, a command
+is started as before.
+
 ## Counting tokens
 
 `ompulse toks FILE-OR-TEXT… [--vocab FILE] [--json]` counts offline, as omp's

@@ -8,12 +8,13 @@ import "./keychain-bench.mjs";
 
 export const BIN = process.env.AGENT_BIN ?? resolve(import.meta.dirname, "agent");
 
-/** A tool server that stays, as an engine keeps it for a turn. */
-export function shop(t, more = [], env = {}) {
+/** A tool server that stays, as an engine keeps it for a turn; `files` are there before it. */
+export function shop(t, more = [], env = {}, files = {}) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".agent-tools-")));
   const src = join(root, "src");
   for (const d of ["src", "desk", "desk/tmp"]) mkdirSync(join(root, d));
   execFileSync("git", ["init", "-q"], { cwd: src });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(src, name), text);
   const child = spawn(
     BIN,
     [

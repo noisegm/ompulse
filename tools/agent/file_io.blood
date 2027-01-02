@@ -20,11 +20,22 @@ priv fn overwrite_file(path: str, text: str) needs { std.sys.Fs } fails { std.sy
 
 /// The worker runs under the same kernel policy as a shell command. It only
 /// accepts existing regular files. A null result means no change was made.
-priv fn file_reply(line: str) -> str needs { std.sys.Fs } {
+/// Besides, it says what is at a path, and runs `bgrep`, `bfind` and `bls`.
+priv fn file_reply(line: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
     let r = std.json.decode<FileMessage>(line) ?? return ""
     let path = r.params.path
     let head = "{\"jsonrpc\":\"2.0\",\"id\":${r.id},"
     let miss = "$head\"result\":null}"
+    if r.method == "kind" {
+        // Links are followed, as `test` does. What is no file and no folder is left to it.
+        let there = try std.sys.Fs.stat(path)
+        let said = match there { .Err(_) => "nothing", .Ok(x) => match x.kind { .File => "file", .Dir => "folder", _ => return miss } }
+        return "$head\"result\":\"$said\"}"
+    }
+    if r.method == "search" {
+        let words = std.json.decode<Vec<str>>(r.params.content) ?? return miss
+        return "$head\"result\":${std.json.encode(blood_told(words))}}"
+    }
     let st = std.sys.Fs.lstat(path) ?? return miss
     if !(st.kind is .File) || st.len > FILE_IO_LIMIT { return miss }
     if r.method == "read" {

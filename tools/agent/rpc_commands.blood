@@ -91,13 +91,28 @@ fn Rpc.admit_host(mut r: Rpc) needs { Machine, std.sys.Stdio } fails { std.sys.I
     }
 }
 
+/// Nothing is under way, so only the host can set something off, or the child
+/// by itself.
+fn Rpc.still(r: Rpc) -> bool {
+    r.ready && !r.closed && !r.busy && !r.btw && r.live == 0 && r.capture.is_empty() && r.watch == "off" && r.slash is .None && r.restarted is .None && r.side_ask is .None &&
+        r.asks.is_empty() && r.questions.is_empty() && r.out.is_empty() && r.later.is_empty() && r.pending_host.is_empty() && r.aborts.is_empty()
+}
+
+/// How long the host is waited for while nothing is under way. What the child
+/// says by itself then may come later by as much.
+priv const STILL_WAIT: u64 = 50_000_000
+
+fn Rpc.write_out(mut r: Rpc, mut child: std.sys.IoChild) needs { Machine } {
+    let out = std.mem.replace(mut r.out, Vec.new<str>())
+    for l in out { let _ = try child.write_all(std.bytes.of_str("$l\n")) }
+}
+
 /// Passes on what there is, both ways. False when the child is gone.
 fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let out = [l.clone() for l in r.out]
-    r.out = []
-    for l in out { let _ = try child.write_all(std.bytes.of_str("$l\n")) }
+    let still = r.still()
+    r.write_out(mut child)
     if !r.closed {
-        match (try std.sys.read_fd_within(0, "the host", mut r.input, 5_000_000, true)) {
+        match (try std.sys.read_fd_within(0, "the host", mut r.input, if still { STILL_WAIT } else { 5_000_000 }, true)) {
             .Ok(0) => r.closed = true,
             .Ok(_) => {},
             .Err(e) => if !(e.kind is .TimedOut | .WouldBlock) { r.closed = true },
@@ -111,7 +126,12 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
         } else { r.pending_host.push(v) }
     }
     r.admit_host()?
-    let quiet = match (try child.read_stdout_within(mut r.heard, 5_000_000)) {
+    // What the host just asked for does not wait for the next round. A child
+    // about to be replaced gets no more.
+    if !r.restart { r.write_out(mut child) }
+    // The host was waited for already, and it set nothing off.
+    still = still && r.still()
+    let quiet = match (try child.read_stdout_within(mut r.heard, if still { 0u64 } else { 5_000_000 })) {
         .Ok(n) => n == 0,
         .Err(e) => if e.kind is .TimedOut { true } else { fail e },
     }
@@ -121,7 +141,7 @@ fn Rpc.pump(mut r: Rpc, mut child: std.sys.IoChild) -> bool needs { Machine, std
     r.dictation_look()?
     if quiet {
         if (try child.try_wait()) is .Ok(state) && state is .Some(_) { return false }
-        std.sys.Clock.sleep(std.time.millis(5))
+        if !still { std.sys.Clock.sleep(std.time.millis(5)) }
     }
     true
 }

@@ -17,13 +17,18 @@ struct OmpSpan {
 /// Private working state for one assistant message, never put on the wire.
 struct OmpThinking {
     rows: Vec<u64> = [], prefix: str = "", piece: str = "", withheld: bool = false,
-    sampled: bool = false, at: u64 = 0, count: u64 = 0, rates: Vec<(u64, f64)> = []
+    sampled: bool = false, at: u64 = 0, count: u64 = 0, rates: Vec<(u64, f64)> = [],
+    /// The row whose text is behind `piece` until `show_thought`.
+    due: Option<u64> = .None
 }
 
 struct OmpStream {
     turn: i64, serial: u64 = 0, active: Vec<OmpSpan> = [],
     changed_tool: Option<u64> = .None, thinking: OmpThinking = OmpThinking {},
-    changed_thoughts: Vec<u64> = []
+    changed_thoughts: Vec<u64> = [],
+    /// The caller shows a thought before each frame and before anything but
+    /// more of it, so a delta only has to be kept.
+    lazy: bool = false
 }
 
 /// A burst of adjacent text deltas can share a dock frame. The caller still
@@ -45,6 +50,33 @@ fn OmpFrames.flush_before_read(mut f: OmpFrames, remaining: [u8]) -> bool {
     for b in remaining { if b == 10 { return false } }
     f.pending = false
     true
+}
+
+/// The same cadence for the local engine, whose pieces come straight to View.
+fn OmpFrames.holds(mut f: OmpFrames, now: u64) -> bool {
+    f.pending = now >= f.sent && now - f.sent < 16
+    f.pending
+}
+
+/// Shows what a piece of a local answer changed, at once or with the next ones.
+fn View.publish_piece(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.paced && v.frames.holds(omp_millis()) { return }
+    v.publish_events()?
+}
+
+/// Publishes a held frame whose 16 ms are over. Gives back how many of the
+/// `most` nanoseconds may be waited before one still held is due.
+pub fn View.frame_wait(mut v: View, most: u64) -> u64 needs { Machine, std.sys.Stdio } fails { Failed } {
+    if !v.frames.pending { return most }
+    let now = omp_millis()
+    if v.frames.holds(now) { return std.num.min(most, (v.frames.sent + 16 - now) * 1_000_000) }
+    v.publish_events()?
+    most
+}
+
+/// Publishes what is still held, before whoever passes pieces on leaves.
+pub fn View.show_held_frame(mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    if v.frames.pending { v.publish_events()? }
 }
 
 fn OmpStream.span_index(mut s: OmpStream, mut blocks: Vec<OmpEventBlock>, key: str, kind: str, title: str, now: u64) -> u64 {
@@ -358,6 +390,14 @@ fn OmpStream.thought_span(mut s: OmpStream, mut v: View, delta: std.json.Value, 
         s.thinking.rows.push(i)
     }
     if !v.thoughts || omp_redacted(delta) { s.thinking.withheld = true; s.thinking.piece = "" }
+    s.thinking.due = .None
+    if s.lazy && !s.thinking.withheld && phase == "thinking_delta" {
+        s.thinking.piece.push(text_at(delta, "delta"))
+        s.thinking.due = .Some(i)
+        v.events[i].expanded = v.expand_thinking
+        if v.rate_shown { s.thinking.sample(mut v.events[i], dig(delta, ["usage"]), now) }
+        return true
+    }
     if !s.thinking.withheld {
         if phase == "thinking_delta" { s.thinking.piece.push(text_at(delta, "delta")) }
         if phase == "thinking_end" && !text_at(delta, "content").is_empty() { s.thinking.piece = text_at(delta, "content") }
@@ -370,6 +410,24 @@ fn OmpStream.thought_span(mut s: OmpStream, mut v: View, delta: std.json.Value, 
     if phase == "thinking_end" { let _ = s.finish_span(mut v.events, "thought", now) }
     true
 }
+
+/// Gives a thought that is behind the text it has by now.
+fn OmpStream.show_thought(mut s: OmpStream, mut v: View, veil: Veil) needs { Machine } {
+    let i = s.thinking.due ?? return
+    s.thinking.due = .None
+    v.events[i].text = omp_thought_join(s.thinking.prefix, omp_thought_text(s.thinking.piece, v.prose))
+    v.veil_thought(i, veil)
+}
+
+/// A secret can be split across streamed deltas. Hold its unfinished suffix
+/// until the next snapshot confirms or disproves the match.
+fn View.veil_thought(mut v: View, i: u64, veil: Veil) needs { Machine } {
+    let text = v.events[i].text.clone()
+    let held = if v.events[i].state == "running" { veil.unfinished(text) } else { 0u64 }
+    v.events[i].text = hidden(veil.hide(text[0..text.len() - held].clone()))
+}
+
+fn omp_more_thought(e: OmpEvent) -> bool { e.type == "message_update" && text_at(e.assistantMessageEvent, "type") == "thinking_delta" }
 
 /// The print stream usually supplies usage only on message_end. Update the
 /// original rows, including for a provider that sent only a final message.
@@ -469,20 +527,34 @@ fn omp_millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_00
 
 /// A local model emits pieces straight to View. Keep a single logical block
 /// through the turn so only the terminal decides where to wrap it.
-fn View.local_thinking(mut v: View, piece: str, end: bool) needs { Machine, std.sys.Stdio } fails { Failed } {
-    if end && v.local_stream.thinking.piece.is_empty() { return }
+fn View.local_thinking(mut v: View, piece: str) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let i = v.local_stream.span_index(mut v.events, "thought", "thought", "Thinking", omp_millis())
+    v.local_stream.thinking.piece.push(piece)
+    v.events[i].expanded = v.expand_thinking
+    v.local_due = .Some(i)
+    v.publish_piece()?
+}
+
+/// Filters the whole thought so far, only when a frame is to show it. Until it
+/// ends, the start of a possible secret at its end is held back.
+fn View.local_thought_text(mut v: View, end: bool) needs { Machine } {
+    let i = v.local_due ?? return
+    v.local_due = .None
+    let held = if end { 0u64 } else { v.local_veil.unfinished(v.local_stream.thinking.piece) }
+    let shown = v.local_stream.thinking.piece.len() - held
+    v.events[i].text = hidden(v.local_veil.hide(plain(v.local_stream.thinking.piece[0..shown])))
+}
+
+/// Ends the thought, if there is one; the caller publishes it.
+fn View.end_local_thought(mut v: View) -> bool needs { Machine } {
+    if v.local_stream.thinking.piece.is_empty() { return false }
     let now = omp_millis()
     let i = v.local_stream.span_index(mut v.events, "thought", "thought", "Thinking", now)
-    v.local_stream.thinking.piece.push(piece)
-    let text = v.local_stream.thinking.piece.clone()
-    let held = if end { 0u64 } else { v.local_veil.unfinished(text) }
-    v.events[i].text = hidden(v.local_veil.hide(plain(text[0..text.len() - held])))
-    v.events[i].expanded = v.expand_thinking
-    if end {
-        let _ = v.local_stream.finish_span(mut v.events, "thought", now)
-        v.local_stream.thinking.piece = ""
-    }
-    v.publish_events()?
+    v.local_due = .Some(i)
+    v.local_thought_text(true)
+    let _ = v.local_stream.finish_span(mut v.events, "thought", now)
+    v.local_stream.thinking.piece = ""
+    true
 }
 
 /// Feed the same presentation logic as OMP, including custom renderers,

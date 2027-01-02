@@ -89,7 +89,7 @@ pub layer Addons.Held(cell: view std.sync.Shared<std.sync.Mutex<Hosted>>): Addon
                     h.run[0].got.consume(k + 1)
                     break
                 }
-                let _ = try h.run[0].child.read_stderr_within(mut h.run[0].err, 1_000)
+                let _ = try h.run[0].child.read_stderr_within(mut h.run[0].err, 0)
                 if h.run[0].err.len() > 100_000 { h.run[0].err.consume(h.run[0].err.len() - 10_000) }
                 let n = try h.run[0].child.read_stdout_within(mut h.run[0].got, std.num.min(within_ns, 20_000_000))
                 let ended = match n { .Ok(got) => got == 0, .Err(e) => !(e.kind is .TimedOut) }
@@ -284,10 +284,11 @@ priv fn ext_heard(desk: str, m: std.json.Value) needs { Machine } fails { Failed
     }
 }
 
-/// Takes in what the host has said on its own, from timers, without waiting.
-pub fn ext_drain(desk: str) needs { Machine } fails { Failed } {
+/// Takes in what the host has said on its own, from timers, and what it says
+/// within `wait` nanoseconds; with 0 only what is there already.
+pub fn ext_drain(desk: str, wait: u64 = 1_000_000) needs { Machine } fails { Failed } {
     while Addons.on() {
-        let line = Addons.next(1_000_000) ?? return
+        let line = Addons.next(wait) ?? return
         ext_heard(desk, std.json.Value.parse(line) ?? continue)?
     }
 }
@@ -821,15 +822,25 @@ pub fn ext_post(desk: str, provider: str, model: str, messages: [str], tools: st
 
 /// A turn of the chat with such a provider, shown as it arrives.
 pub fn ext_stream(desk: str, provider: str, model: str, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    v.paced = true
+    let went = try ext_streamed(desk, provider, model, messages, tools, mut v)
+    v.paced = false
+    // What came last is shown, also when it was stopped or broke off.
+    v.show_held_frame()?
+    went?
+}
+
+priv fn ext_streamed(desk: str, provider: str, model: str, messages: [str], tools: str, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let id = ext_call(provider, model, messages, tools)?
     let a = Answer {}
     let until = std.sys.Clock.wall().ns + 600_000_000_000
     while true {
         if Halt.asked() { let _ = Addons.send("{\"type\":\"abort\",\"id\":$id}"); a.halted = true; return a }
         v.tick()?
-        let line = Addons.next(80_000_000) ?? { ext_gone(provider, until)?; continue }
+        let line = Addons.next(v.frame_wait(80_000_000)?) ?? { ext_gone(provider, until)?; continue }
         let m = std.json.Value.parse(line) ?? continue
         let (said, thought) = (a.said.len(), a.thought.len())
+        if ext_asks(m) { v.show_held_frame()? }
         let over = ext_hear(desk, id, provider, m, mut a)?
         if a.said.len() > said { v.speak(a.said[said..a.said.len()].clone())? }
         if a.thought.len() > thought { v.think(a.thought[thought..a.thought.len()].clone())? }
@@ -860,6 +871,22 @@ pub fn ext_tell(desk: str, name: str, event: str) needs { Machine } fails { Fail
     let _ = Addons.send("{\"id\":0,\"type\":\"event\",\"name\":\"$name\",\"event\":$event}")
     ext_drain(desk)?
 }
+
+/// The same for each piece of an answer, where the caller asked at its start
+/// whether `name` is heard. The answer does not wait for the host: what it says
+/// of a piece is taken in with a later one, and after the last. What is held of
+/// the answer is shown before a question of the host.
+pub fn ext_tell_heard(desk: str, name: str, event: str, mut v: View) needs { Machine, std.sys.Stdio } fails { Failed } {
+    let _ = Addons.send("{\"id\":0,\"type\":\"event\",\"name\":\"$name\",\"event\":$event}")
+    while Addons.on() {
+        let m = std.json.Value.parse(Addons.next(0) ?? return) ?? continue
+        if ext_asks(m) { v.show_held_frame()? }
+        ext_heard(desk, m)?
+    }
+}
+
+/// Whether the host asks the person something, which holds up all else.
+priv fn ext_asks(m: std.json.Value) -> bool { !(dig(m, ["ask"]) is .Null) }
 
 /// While the person is asked something: an answer to approval `approval` from a
 /// module, or a new drawing of frame `frame`. What else was said is kept.

@@ -80,7 +80,7 @@ pub fn edit_receipt(path: str, expected: str, observed: str) -> str fails { Fail
 pub fn Shop.changed_file(s: Shop, path: str, before: str, after: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let keep = knob_on(s.root, "edit", "blackbox.enabled", false)
     let was = if keep { s.faults(path) } else { "" }
-    s.put(path, after)?
+    s.replace_file(path, after, mut far)?
     if guarded_files() {
         let read = try s.text_of(path)
         let .Ok(observed) = read else { fail Failed { why: "Wrote $path but the guarded read-back failed. Check the file before retrying." } }
@@ -96,6 +96,25 @@ pub fn Shop.changed_file(s: Shop, path: str, before: str, after: str, mut far: O
     now
 }
 
+/// `put` for a changed file, through the confined file worker where it serves.
+/// What was there is read again just before the write: it is not always what
+/// the change was made from, after a move or a second change to one file.
+priv fn Shop.replace_file(s: Shop, path: str, after: str, mut far: Outside) needs { Machine } fails { Failed } {
+    let local = s.local_path(path)
+    // The worker serves neither a managed Mac, another system nor a large file.
+    let had: Option<str> = far.file_request(s, "read", local, "")?
+    if had is .Some(before) {
+        match (try far.file_request(s, "write", local, after)) {
+            .Ok(.Some(_)) => { s.commit_wrote(path, before, after, false); return },
+            .Ok(.None) => {},
+            // The shell writes the same text again, and says why it cannot. What
+            // is there now may be a part of it, so `before` is not read again.
+            .Err(e) => { if Halt.asked() || s.looking { fail Failed { why: e.why.clone() } }; s.put_unmanaged(path, after, .Some(before.clone()))?; return },
+        }
+    }
+    s.put(path, after)?
+}
+
 priv fn either(v: std.json.Value, first: str, second: str) -> str {
     let a = text_at(v, first)
     if a.is_empty() { text_at(v, second) } else { a }
@@ -109,10 +128,10 @@ pub fn Shop.edit_call(s: Shop, input: str, mut far: Outside) -> str needs { Mach
         let text = text_at(v, "input")
         if mode == "magic" { return s.magic_edit(text, mut far)? }
         if mode == "hashline" && !text.contains("@@:open ") { return s.line_edit(text, mut far)? }
-        if std.text.trim_start(text).starts_with("*** ") { return s.apply_patch("{\"patch\":${std.json.encode(text)}}")? }
+        if std.text.trim_start(text).starts_with("*** ") { return s.apply_patch("{\"patch\":${std.json.encode(text)}}", mut far)? }
         return s.sloppy_edit(text, mut far)?
     }
-    if !(dig(v, ["edits"]) is .Null) { return s.patch_edit(text_at(v, "path"), parts_of(dig(v, ["edits"])))? }
+    if !(dig(v, ["edits"]) is .Null) { return s.patch_edit(text_at(v, "path"), parts_of(dig(v, ["edits"])), mut far)? }
     let path = text_at(v, "path")
     let old = either(v, "old", "old_string")
     let new = either(v, "new", "new_string")
@@ -120,26 +139,41 @@ pub fn Shop.edit_call(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     if path.is_empty() { fail Failed { why: "edit was called with arguments it does not take" } }
     if old.is_empty() { fail Failed { why: "`old` is empty; use write to create a file" } }
     if old == new { fail Failed { why: "`old` and `new` are the same" } }
-    let before = s.editable(path)?
+    let before = s.editable(path, mut far)?
     let (after, found) = s.replaced(before, old, new, all, path)?
     let faults = s.changed_file(path, before, after, mut far)?
     "changed $path in $found place${if found == 1 { "" } else { "s" }}$faults"
 }
 
+/// `editable` where no file worker is at hand: one that ends with the answer.
+pub fn Shop.editable_once(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+    let far = Outside.none()
+    let text = try s.editable(path, mut far)
+    far.close()
+    text?
+}
+
 /// The text of a file that may be edited.
-pub fn Shop.editable(s: Shop, path: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.editable(s: Shop, path: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     if !path.starts_with("local://") && place(path, "://", 0) is .Some(_) { fail Failed { why: "$path cannot be edited: of the addresses only local:// is a file" } }
-    if !guarded_files() {
-        if s.special(s.local_path(path))? is .Some(kind) { fail Failed { why: "Cannot edit '$path': it is $kind, not a regular file or directory." } }
+    // One request for an ordinary file; only something else is asked what it is.
+    let regular: Option<str> = if guarded_files() { .None } else { s.regular_text(s.local_path(path), mut far)? }
+    let text: str = match move regular {
+        .Some(t) => t,
+        .None => {
+            if !guarded_files() {
+                if s.special(s.local_path(path), mut far)? is .Some(kind) { fail Failed { why: "Cannot edit '$path': it is $kind, not a regular file or directory." } }
+            }
+            s.text_of(path)?
+        },
     }
-    let text = s.text_of(path)?
     if text.contains("\u{FFFD}") { fail Failed { why: "$path is not UTF-8 text; change it with a command" } }
     s.guard_generated(path, text)?
     text
 }
 
 /// The changes of a patch for one file, as one envelope of `apply_patch`.
-priv fn Shop.patch_edit(s: Shop, path: str, edits: [std.json.Value]) -> str needs { Machine } fails { Failed } {
+priv fn Shop.patch_edit(s: Shop, path: str, edits: [std.json.Value], mut far: Outside) -> str needs { Machine } fails { Failed } {
     if path.is_empty() || edits.is_empty() { fail Failed { why: "edit needs `path` and `edits`" } }
     let out: str = "*** Begin Patch\n"
     let hunks: str = ""
@@ -166,14 +200,14 @@ priv fn Shop.patch_edit(s: Shop, path: str, edits: [std.json.Value]) -> str need
     }
     if updating { out.push("*** Update File: $path\n${if to.is_empty() { "" } else { "*** Move to: $to\n" }}$hunks") }
     out.push("*** End Patch\n")
-    s.apply_patch("{\"patch\":${std.json.encode(out)}}")?
+    s.apply_patch("{\"patch\":${std.json.encode(out)}}", mut far)?
 }
 
 /// Tidies a changed file where the run or `lsp.formatOnWrite` asks for it.
 pub fn Shop.formatted(s: Shop, path: str, mut far: Outside) needs { Machine } {
     if !(s.tidy || knob_on(s.root, "lsp", "formatOnWrite", false)) { return }
-    let had = try s.text_of(path)
+    let had = try s.text_in(path, mut far)
     let _ = try s.tidied(path, mut far)
     // The formatter's change is part of this one.
-    if had is .Ok(before) && (try s.text_of(path)) is .Ok(after) { s.commit_wrote(path, before, after, false) }
+    if had is .Ok(before) && (try s.text_in(path, mut far)) is .Ok(after) { s.commit_wrote(path, before, after, false) }
 }

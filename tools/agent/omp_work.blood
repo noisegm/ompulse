@@ -46,17 +46,17 @@ priv fn Shop.omp_work_of(s: Shop, now: i64) -> Vec<OmpWork> needs { Machine } {
     }
     let own = s.jobs_folder()
     let n: u64 = 0
-    for k in known_jobs(s.root) {
+    for job in jobs_written(s.root) {
+        let k = job.0
         let goes = job_goes(k.base)
         if !goes && !k.base.starts_with("$own/") { continue }
         n += 1
         if n > OMP_WORK_MOST { break }
-        let j = std.json.decode<Errand>(file_text("${k.base}.json") ?? "") ?? continue
         let code = file_text("${k.base}.exit") ?? ""
         out.push(OmpWork {
-            kind: "job", name: plain(k.name), detail: plain(one_line(j.command, 200)),
+            kind: "job", name: plain(k.name), detail: plain(one_line(job.1.command, 200)),
             state: if goes { "running" } else if std.text.trim(code) == "0" { "done" } else { "failed" },
-            ms: if goes { ms_since(j.at, now) } else { 0 },
+            ms: if goes { ms_since(job.1.at, now) } else { 0 },
         })
     }
     out

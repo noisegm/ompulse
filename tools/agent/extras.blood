@@ -19,24 +19,24 @@ pub fn Shop.more_offers(s: Shop) -> str needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// The tools beyond the first ones; none if there is no such tool.
-pub fn Shop.more(s: Shop, name: str, input: str) -> Option<str> needs { Machine } fails { Failed } {
+pub fn Shop.more(s: Shop, name: str, input: str, mut far: Outside) -> Option<str> needs { Machine } fails { Failed } {
     .Some(match name {
         "report_issue" => s.start_report(input)?,
-        "glob" => s.glob(input)?,
-        "apply_patch" => s.apply_patch(input)?,
-        "conflicts" => s.conflicts(input)?,
+        "glob" => s.glob(input, mut far)?,
+        "apply_patch" => s.apply_patch(input, mut far)?,
+        "conflicts" => s.conflicts(input, mut far)?,
         "job" => s.job(input)?,
         "todo" => s.tool_todo(input)?,
         "wait" => s.tool_wait()?,
         "learn" => s.tool_learn(input)?,
-        "ast_grep" => s.tool_ast_grep(input)?,
-        "ast_edit" => s.tool_ast_edit(input)?,
-        "resolve" => s.tool_ast_resolve(true)?,
-        "reject" => s.tool_ast_resolve(false)?,
+        "ast_grep" => s.tool_ast_grep(input, mut far)?,
+        "ast_edit" => s.tool_ast_edit(input, mut far)?,
+        "resolve" => s.tool_ast_resolve(true, mut far)?,
+        "reject" => s.tool_ast_resolve(false, mut far)?,
         "make_speech" => s.make_speech(input)?,
         "make_picture" if s.web => s.make_picture(input)?,
         "github" | "gitlab" if s.web => s.tool_forge(name, input)?,
-        "find" => s.find(input)?,
+        "find" => s.find(input, mut far)?,
         "edit_lines" => s.edit_lines(input)?,
         "ssh" => s.ssh(input)?,
         "manage_skill" => s.manage_skill(input)?,
@@ -136,22 +136,22 @@ priv fn last_change(changes: [Change], path: str) -> Option<Option<str>> {
 }
 
 /// The text a section starts from: an earlier section's, or the file's.
-priv fn Shop.patched(s: Shop, changes: [Change], path: str) -> str needs { Machine } fails { Failed } {
+priv fn Shop.patched(s: Shop, changes: [Change], path: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     match last_change(changes, path) {
         .Some(.Some(text)) => text.clone(),
         .Some(.None) => fail Failed { why: "$path is removed or moved by an earlier part of the patch" },
-        .None => s.editable(path)?,
+        .None => s.editable(path, mut far)?,
     }
 }
 
-priv fn Shop.taken(s: Shop, changes: [Change], path: str) -> bool needs { Machine } fails { Failed } {
+priv fn Shop.taken(s: Shop, changes: [Change], path: str, mut far: Outside) -> bool needs { Machine } fails { Failed } {
     match last_change(changes, path) {
         .Some(text) => text is .Some(_),
-        .None => s.run(["/bin/test", "-e", s.local_path(path)], 10)?.code == 0,
+        .None => s.tests("-e", s.local_path(path), mut far)?,
     }
 }
 
-pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.apply_patch(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let lines = std.text.lines(given<Patch>("apply_patch", input)?.patch)
     let changes: Vec<Change> = []
     let k: u64 = 0
@@ -163,13 +163,13 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
         k += 1
         if l.starts_with("*** Delete File: ") {
             let path = std.text.trim(l[17..l.len()])
-            let _ = s.patched(changes, path)?
+            let _ = s.patched(changes, path, mut far)?
             changes.push(Change { path, text: .None })
             continue
         }
         if l.starts_with("*** Add File: ") {
             let path = std.text.trim(l[14..l.len()])
-            if s.taken(changes, path)? { fail Failed { why: "$path is there already; use *** Update File" } }
+            if s.taken(changes, path, mut far)? { fail Failed { why: "$path is there already; use *** Update File" } }
             let text: str = ""
             while k < lines.len() && lines[k].starts_with("+") { text.push("${lines[k][1..lines[k].len()]}\n"); k += 1 }
             changes.push(Change { path, text: .Some(text) })
@@ -177,10 +177,10 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
         }
         if !l.starts_with("*** Update File: ") { if std.text.trim(l).is_empty() { continue }; fail Failed { why: "this line of the patch is not understood: ${clip(l, 200)}" } }
         let path = std.text.trim(l[17..l.len()])
-        let text = s.patched(changes, path)?
+        let text = s.patched(changes, path, mut far)?
         let to = path.clone()
         if k < lines.len() && lines[k].starts_with("*** Move to: ") { to = std.text.trim(lines[k][13..lines[k].len()]); k += 1 }
-        if to != path && s.taken(changes, to)? { fail Failed { why: "$to is there already; a move does not write over it" } }
+        if to != path && s.taken(changes, to, mut far)? { fail Failed { why: "$to is there already; a move does not write over it" } }
         if to == path && (k == lines.len() || lines[k].starts_with("*** ")) { fail Failed { why: "*** Update File: $path changes nothing" } }
         while k < lines.len() && !lines[k].starts_with("*** ") {
             if lines[k].starts_with("@@") { k += 1; continue }
@@ -213,7 +213,7 @@ pub fn Shop.apply_patch(s: Shop, input: str) -> str needs { Machine } fails { Fa
 @derive(std.Json)
 priv struct Settle { path: str, at: u64 = 0, take: str = "", text: str = "" }
 
-pub fn Shop.conflicts(s: Shop, input: str) -> str needs { Machine } fails { Failed } {
+pub fn Shop.conflicts(s: Shop, input: str, mut far: Outside) -> str needs { Machine } fails { Failed } {
     let a = given<Settle>("conflicts", input)?
     let out: str = ""
     let n: u64 = 0
@@ -224,7 +224,7 @@ pub fn Shop.conflicts(s: Shop, input: str) -> str needs { Machine } fails { Fail
     let shown: str = ""
     let whole: str = ""
     let number: u64 = 0
-    for l in std.text.lines(s.text_of(a.path)?) {
+    for l in std.text.lines(s.text_in(a.path, mut far)?) {
         number += 1
         if where == 0 && l.starts_with("<<<<<<< ") { where = 1; n += 1; ours = ""; theirs = ""; whole = "$l\n"; shown.push("## $n, line $number\n"); continue }
         if where == 0 { out.push("$l\n"); continue }

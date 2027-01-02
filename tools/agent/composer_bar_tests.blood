@@ -1,0 +1,42 @@
+namespace agent
+
+@timeout(ms: 300000)
+test "the bar and the line below the text ask git once where both show the same" {
+    provide { std.sys.Host, std.os.Libc, Posix, Halt.Never, Person.Nobody, Addons.Nobody } {
+        let d = std.test.TempDir.with_prefix("foot")?
+        defer d.close()?
+        let root = std.sys.Fs.resolve(d.path())?
+        let home = std.path.join(root, "p")
+        put(home, "a.txt", "a")?
+        put(home, "new/b.txt", "b")?
+        put(home, "new/c.txt", "c")?
+        ui_git(home, ["init", "-q", "-b", "main"])?
+        // Git runs this once for each `git status`.
+        let looks = std.path.join(home, ".git/looks")
+        ui_script(std.path.join(home, ".git/look"), "echo x >> '$looks'")?
+        ui_git(home, ["config", "core.fsmonitor", std.path.join(home, ".git/look")])?
+        let chosen = "{\"composer\":{\"bar\":[\"git\"]},\"statusLine\":{\"leftSegments\":[\"git\"],\"rightSegments\":[]}}"
+        let plain_set = "{\"composer\":{\"bar\":[\"git\"]}}"
+        let off = "{\"composer\":{\"bar\":[\"git\"]},\"chat\":{\"status\":false}}"
+        let blood: Vec<(str, str)> = [("HOME", root.clone()), ("TERM_PROGRAM", "BloodTerminal")]
+        let omp: Vec<(str, str)> = [("HOME", root.clone()), ("TERM_PROGRAM", "BloodTerminal"), ("BTERM_OMP_HOME", "1")]
+        for (env, set, times) in [(blood.clone(), chosen.clone(), 1u64), (blood.clone(), plain_set.clone(), 1u64), (blood.clone(), off.clone(), 1u64), (omp.clone(), chosen.clone(), 1u64), (omp.clone(), plain_set.clone(), 2u64)] {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from(env)?), std.sys.Stdio.Capture } {
+                std.sys.Stdio.CaptureControl.set_tty(true)
+                let t = gallery_talk(root, root)?
+                t.kept.root = home.clone()
+                t.set = Settings { own: std.json.Value.parse(set)?, profile: .Null, project: .Null }
+                let _ = try std.sys.Fs.remove(looks)
+                let under = t.bar_and_foot("")
+                assert ui_lines(looks) == times
+                // What each asks for by itself.
+                let said = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert said.contains("]7501;")
+                std.sys.Stdio.CaptureControl.clear_stderr()
+                assert under == t.foot()
+                t.tell_bar("")
+                assert std.sys.Stdio.CaptureControl.stderr_text()? == said
+            }
+        }
+    }
+}

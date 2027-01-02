@@ -41,6 +41,8 @@ pub struct Answer {
     start_unheard: Vec<str> = []
     /// How much of it extensions were told of, and loops were looked for in.
     start_told: u64 = 0
+    /// They hear `message_update`, as it was when the first piece came.
+    start_updates: bool = false
     start_looked: u64 = 0
     /// The call that was stopped while being written, and why.
     stopped: Option<(str, str)> = .None
@@ -468,6 +470,40 @@ pub fn Mind.converse_with(m: Mind, s: Shop, prompt: str, mut messages: Vec<str>,
     fail Failed { why: "it made $MOST_CALLS requests without finishing; say `go on` to let it" }
 }
 
+/// Takes the first whole line of what came. Up to `seen` there is none.
+pub fn first_line(mut got: std.bytes.Bytes, mut seen: u64) -> Option<str> {
+    for k in seen..got.len() {
+        if got.view_of()[k] != 10 { continue }
+        let line = std.text.from_utf8_lossy(got.view_of()[0..k])
+        got.consume(k + 1)
+        seen = 0
+        return .Some(line)
+    }
+    seen = got.len()
+    .None
+}
+
+/// Takes what came after the last whole line.
+pub fn rest_of(mut got: std.bytes.Bytes) -> str {
+    let rest = std.text.from_utf8_lossy(got.view_of())
+    got.clear()
+    rest
+}
+
+/// What is done before each wait for a model; false when the person stops it.
+/// Fails past `deadline`, or past `by` if nothing came; 0 waits.
+pub fn while_waiting(came: u64, mut v: View, by: i64, deadline: i64) -> bool needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    if Halt.asked() { return false }
+    if deadline > 0 && std.sys.Clock.wall().ns > deadline { fail Failed { why: LATE.clone() } }
+    if by > 0 && came == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
+    // A question stops all else, so what is held is shown before it.
+    if !v.frames.pending { Person.attend() }
+    v.start_beat()
+    v.tick()?
+    v.scrolls()?
+    true
+}
+
 /// The next line a program prints, showing meanwhile that it is at work. None
 /// at its end, or when the person stops it.
 pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } { next_by(mut child, mut got, mut v, 0)? }
@@ -476,27 +512,15 @@ pub fn next_of(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View
 pub fn next_by(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, mut v: View, by: i64, deadline: i64 = 0) -> Option<str> needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let seen: u64 = 0
     while true {
-        for k in seen..got.len() {
-            if got.view_of()[k] != 10 { continue }
-            let line = std.text.from_utf8_lossy(got.view_of()[0..k])
-            got.consume(k + 1)
-            return .Some(line)
-        }
-        seen = got.len()
-        if Halt.asked() { return .None }
-        if deadline > 0 && std.sys.Clock.wall().ns > deadline { fail Failed { why: LATE.clone() } }
-        if by > 0 && got.len() == 0 && std.sys.Clock.wall().ns > by { fail Failed { why: "the model server: timed out waiting for the first event" } }
-        Person.attend()
-        v.start_beat()
-        v.tick()?
-        v.scrolls()?
-        let n = try child.read_stdout_within(mut got, 80_000_000)
+        // A held frame of the dock is shown in time, however the lines come.
+        let wait = v.frame_wait(80_000_000)?
+        if first_line(mut got, mut seen) is .Some(line) { return .Some(line) }
+        if !while_waiting(got.len(), mut v, by, deadline)? { return .None }
+        let n = try child.read_stdout_within(mut got, wait)
         match n {
             .Ok(k) => if k == 0 {
                 if got.len() == 0 { return .None }
-                let rest = std.text.from_utf8_lossy(got.view_of())
-                got.clear()
-                return .Some(rest)
+                return .Some(rest_of(mut got))
             },
             .Err(e) => if !(e.kind is .TimedOut) { fail Failed { why: "cannot hear the model: ${e.kind.message()}" } },
         }
@@ -580,6 +604,8 @@ priv fn Mind.stream_seeing(m: Mind, messages: [str], tools: str, walk: bool, loo
         m.note_headroom(c, keys[k])
         let wait = m.asked_to_wait()
         ext_responded(m.desk)?
+        // What they made of the last pieces, which did not wait for them.
+        if ext_hears(m.desk, "message_update") { ext_drain(m.desk)? }
         match got {
             .Ok(got) => {
                 let a = got
@@ -641,19 +667,21 @@ priv fn Mind.curl_command(m: Mind, c: Choice, data: str, key: str) -> std.sys.Co
 priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<Shop>, mut v: View) -> Answer needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     if start_over_socket(c) && m.start_socket_once(c, body, key, look.clone(), mut v)? is .Some(a) { return a }
     v.beat_at = 0
-    let data = std.path.join(m.desk, "request.json")
-    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
-    let cmd = if c.place.name == "apple" { apple_command(data)? } else { m.curl_command(c, data, key)? }
-    let child = start(cmd, .Pipe)?
-    // The key goes in here, where no list of running programs shows it.
-    let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))
-    child.close_stdin()
     let a = Answer {}
     let e = Ear { tongue: c.place.tongue, native: c.place.native }
     let dialect = inband_dialect(m.how.inband.format, c.model, c.bare)
-    let heard = try m.hear_answer(dialect, look, mut child, mut a, mut e, mut v)
-    child.abort()
-    let _ = try std.sys.Fs.remove(data)
+    let direct = m.ask_direct(c, body, key)
+    v.paced = true
+    let heard = match direct {
+        .Some(asked) => {
+            let d = asked
+            let heard = try m.hear_direct(dialect, look, mut d, mut a, mut e, mut v)
+            shut(d.sock)
+            heard
+        },
+        .None => try m.hear_curl(c, body, key, dialect, look, mut a, mut e, mut v),
+    }
+    v.paced = false
     v.rest()?
     let other = heard?
     if a.broke == 0 && a.circled == 0 { e.finish(mut a, c.model) }
@@ -675,22 +703,60 @@ priv fn Mind.stream_once(m: Mind, c: Choice, body: str, key: str, look: Option<S
     a
 }
 
+/// Asks through curl. Fills in the answer; gives back what else the server said.
+priv fn Mind.hear_curl(m: Mind, c: Choice, body: str, key: str, dialect: str, look: Option<Shop>, mut a: Answer, mut e: Ear, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let data = std.path.join(m.desk, "request.json")
+    try { std.sys.Fs.write_atomic(data, body)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write $data: ${kind.message()}" } }
+    let cmd = if c.place.name == "apple" { apple_command(data)? } else { m.curl_command(c, data, key)? }
+    let child = start(cmd, .Pipe)?
+    // The key goes in here, where no list of running programs shows it.
+    let _ = try child.write_all(std.bytes.of_str("header = \"Content-Type: application/json\"\n${c.place.signs(key)}"))
+    child.close_stdin()
+    let heard = try m.hear_answer(dialect, look, mut child, mut a, mut e, mut v)
+    child.abort()
+    let _ = try std.sys.Fs.remove(data)
+    heard?
+}
+
 /// Fills in the answer; gives back what else the server said.
 priv fn Mind.hear_answer(m: Mind, dialect: str, look: Option<Shop>, mut child: std.sys.IoChild, mut a: Answer, mut e: Ear, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
     let got = std.bytes.Bytes.new()
     let other: str = ""
-    let heard = ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start")
-    let by = if m.how.retry.first_seconds > 0 { std.sys.Clock.wall().ns + m.how.retry.first_seconds.to_i64() * 1_000_000_000 } else { 0 }
+    let heard = m.told_as_it_comes()
+    let by = m.first_by()
     while !a.whole {
-        let line = std.text.trim(next_by(mut child, mut got, mut v, if a.first == 0 { by } else { 0 })? ?? break)
-        if !line.starts_with("data:") {
-            if !line.is_empty() && !line.starts_with(":") && !line.starts_with("event:") && other.len() < 10_000 { other.push("$line\n") }
-            continue
-        }
-        let piece = std.text.trim(line[5..line.len()])
-        m.start_take(mut a, mut e, piece, heard, dialect, look.clone(), mut v)?
+        let line = next_by(mut child, mut got, mut v, if a.first == 0 { by } else { 0 })? ?? break
+        m.hear_line(line, heard, dialect, look.clone(), mut other, mut a, mut e, mut v)?
     }
     other
+}
+
+/// The same for a server that is asked directly.
+priv fn Mind.hear_direct(m: Mind, dialect: str, look: Option<Shop>, mut d: Direct, mut a: Answer, mut e: Ear, mut v: View) -> str needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let other: str = ""
+    let heard = m.told_as_it_comes()
+    let by = m.first_by()
+    while !a.whole {
+        let line = d.line(mut v, if a.first == 0 { by } else { 0 })? ?? break
+        m.hear_line(line, heard, dialect, look.clone(), mut other, mut a, mut e, mut v)?
+    }
+    other
+}
+
+/// Whether an extension hears an answer while it comes.
+priv fn Mind.told_as_it_comes(m: Mind) -> bool needs { Machine } { ext_hears(m.desk, "message_update") || ext_hears(m.desk, "message_start") }
+
+/// When the first event must have come; 0 if it may take its time.
+priv fn Mind.first_by(m: Mind) -> i64 needs { std.sys.Clock } { if m.how.retry.first_seconds > 0 { std.sys.Clock.wall().ns + m.how.retry.first_seconds.to_i64() * 1_000_000_000 } else { 0 } }
+
+/// Takes one line of an answer: an event of it, or what else the server says.
+priv fn Mind.hear_line(m: Mind, whole: str, heard: bool, dialect: str, look: Option<Shop>, mut other: str, mut a: Answer, mut e: Ear, mut v: View) needs { Machine, std.sys.Stdio, std.sys.Tty } fails { Failed } {
+    let line = std.text.trim(whole)
+    if !line.starts_with("data:") {
+        if !line.is_empty() && !line.starts_with(":") && !line.starts_with("event:") && other.len() < 10_000 { other.push("$line\n") }
+        return
+    }
+    m.start_take(mut a, mut e, std.text.trim(line[5..line.len()]), heard, dialect, look, mut v)?
 }
 
 /// Takes one event of an answer: shows it, tells extensions, and stops an
@@ -709,10 +775,14 @@ pub fn Mind.start_take(m: Mind, mut a: Answer, mut e: Ear, piece: str, heard: bo
     // It made up a result: nothing after that is its own.
     if m.how.inband.fabricated && inband_made_up(dialect, a.said) is .Some(_) { a.whole = true }
     if heard && a.said.len() > a.start_told {
-        let delta: str = a.said[a.start_told..a.said.len()].clone()
-        let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
-        if a.start_told == 0 { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
-        ext_tell(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(delta)}}}")?
+        let first = a.start_told == 0
+        if first { a.start_updates = ext_hears(m.desk, "message_update") }
+        // The whole of it so far is written out only for somebody.
+        if first || a.start_updates {
+            let message = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a.said)}}]}"
+            if first { ext_tell(m.desk, "message_start", "{\"message\":$message}")? }
+            if a.start_updates { ext_tell_heard(m.desk, "message_update", "{\"message\":$message,\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(a.said[a.start_told..a.said.len()])}}}", mut v)? }
+        }
         a.start_told = a.said.len()
     }
     let c = m.how.circles

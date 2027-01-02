@@ -95,8 +95,8 @@ priv fn Shop.register_file(s: Shop, name: str) -> str fails { Failed } {
 
 priv struct HashMade { path: str, before: str, after: str, to: str, gone: bool }
 
-priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>) -> HashMade needs { Machine } fails { Failed } {
-    let before = s.editable(part.path)?
+priv fn Shop.lined(s: Shop, part: Section, mut held: Vec<str>, mut named: Vec<(str, Vec<str>)>, mut far: Outside) -> HashMade needs { Machine } fails { Failed } {
+    let before = s.editable(part.path, mut far)?
     let tag = file_tag(before)
     let lines = [l.clone() for l in std.text.split(before, "\n")]
     let ended = before.ends_with("\n")
@@ -196,7 +196,7 @@ pub fn Shop.line_edit(s: Shop, input: str, mut far: Outside) -> str needs { Mach
     let held: Vec<str> = []
     let named: Vec<(str, Vec<str>)> = []
     let made: Vec<HashMade> = []
-    for part in sections(input)? { made.push(s.lined(part, mut held, mut named)?) }
+    for part in sections(input)? { made.push(s.lined(part, mut held, mut named, mut far)?) }
     let out: Vec<str> = []
     for m in made {
         if m.gone { let _ = s.told(["/bin/rm", "--", m.path.clone()])?; out.push("removed ${m.path}"); continue }

@@ -16,13 +16,15 @@ pub fn Line.ghost(l: Line) -> str {
     if l.at == l.text.len() { for a in l.asks { if a.len() > l.text.len() && a.starts_with(l.text) { return a[l.text.len()..a.len()].clone() } } }
     if l.at != l.text.len() || l.text.len() < 2 || l.text.contains("\n") { return "" }
     for k in 0..l.past.len() {
-        let p = l.past[l.past.len() - 1 - k].clone()
+        let p = l.past[l.past.len() - 1 - k]
         if p.len() > l.text.len() && p.starts_with(l.text) { return std.text.split(p[l.text.len()..p.len()].clone(), "\n")[0].clone() }
     }
     if !l.offer.is_empty() && l.offer_for == l.text { return l.offer.clone() }
     let word = l.word_before()
     if word.len() < 3 || word.starts_with("/") || word.starts_with("@") { return "" }
     for k in 0..std.num.min(l.past.len(), 200) {
+        // Most hold the word nowhere and need not be taken apart.
+        if !l.past[l.past.len() - 1 - k].contains(word) { continue }
         for w in std.text.split(std.text.replace(l.past[l.past.len() - 1 - k].clone(), "\n", " "), " ") { if w.len() > word.len() && w.starts_with(word) { return w[word.len()..w.len()].clone() } }
     }
     ""

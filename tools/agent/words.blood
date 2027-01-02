@@ -45,7 +45,8 @@ pub fn Habits.learn(mut h: Habits, text: str) {
     for w in written_words(text) {
         h.words.insert(w.clone(), (h.words.get(w) ?? 0) + 1)
         if !before.is_empty() {
-            let after = h.pairs.get(before) ?? std.Map.new()
+            // Taken out and put back: `get` would copy all that ever followed.
+            let after = h.pairs.take_or_default(before)
             after.insert(w.clone(), (after.get(w) ?? 0) + 1)
             h.pairs.insert(before.clone(), after)
         }
@@ -67,11 +68,15 @@ pub fn Habits.next(h: Habits, text: str) -> str {
     if !trimmed.is_empty() && in_word(trimmed.byte(trimmed.len() - 1)) { let w = written_words(trimmed); if !w.is_empty() { last = w[w.len() - 1].clone() } }
     let best: str = ""
     let most: u64 = 0
-    if (try h.pairs.get(last)) is .Ok(after) {
-        for w in after.keys() { let n = after.get(w) ?? 0; if w.len() > low.len() && w.starts_with(low) && (n > most || n == most && w < best) && (n > 1 || !low.is_empty()) { best = w.clone(); most = n } }
+    if h.pairs.get_view_str(last) is .Some(after) {
+        let words = after.keys_view()
+        let counts = after.values_view()
+        for i in 0..words.len() { let n = counts[i]; if words[i].len() > low.len() && words[i].starts_with(low) && (n > most || n == most && words[i] < best) && (n > 1 || !low.is_empty()) { best = words[i].clone(); most = n } }
     }
     if best.is_empty() && !low.is_empty() {
-        for w in h.words.keys() { let n = h.words.get(w) ?? 0; if w.len() > low.len() && w.starts_with(low) && (n > most || n == most && (best.is_empty() || w < best)) { best = w.clone(); most = n } }
+        let words = h.words.keys_view()
+        let counts = h.words.values_view()
+        for i in 0..words.len() { let n = counts[i]; if words[i].len() > low.len() && words[i].starts_with(low) && (n > most || n == most && (best.is_empty() || words[i] < best)) { best = words[i].clone(); most = n } }
         if best.is_empty() { for w in std.text.split(COMMON, " ") { if w.len() > low.len() && w.starts_with(low) { best = w.clone(); break } } }
     }
     if best.is_empty() { "" } else { best[low.len()..best.len()].clone() }
@@ -122,32 +127,34 @@ priv fn speller_command() -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// A line from a program that is asked one thing at a time.
-priv fn line_from(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, ms: i64) -> str needs { Machine } {
+/// A line of the speller's. `lost` once it was late or is gone: its answers
+/// would from then on be those to earlier questions.
+priv fn line_from(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, mut lost: bool, ms: i64) -> str needs { Machine } {
     let until = std.sys.Clock.wall().ns + ms * 1_000_000
     while true {
         for k in 0..got.len() { if got.view_of()[k] == 10 { let l = std.text.from_utf8_lossy(got.view_of()[0..k]); got.consume(k + 1); return l } }
         let left = until - std.sys.Clock.wall().ns
-        if left <= 0 { return "" }
+        if left <= 0 { lost = true; return "" }
         let n = try c.read_stdout_within(mut got, left.to_u64())
-        match n { .Ok(k) => if k == 0 { return "" }, .Err(_) => return "" }
+        match n { .Ok(k) => if k == 0 { lost = true; return "" }, .Err(_) => { lost = true; return "" } }
     }
     ""
 }
 
 /// The misspelt ones of `words`, each with what it may have been.
-priv fn misspelt(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, kind: str, words: [str]) -> Vec<Vec<str>> needs { Machine } {
+priv fn misspelt(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, mut lost: bool, kind: str, words: [str]) -> Vec<Vec<str>> needs { Machine } {
     let out: Vec<Vec<str>> = []
     if words.is_empty() || kind == "none" { return out }
     if kind == "mac" {
-        if (try c.write_all(std.bytes.of_str("{\"op\":\"check\",\"words\":[${std.text.join([std.json.encode(w) for w in words], ",")}]}\n"))) is .Err(_) { return out }
-        return std.json.decode<Vec<Vec<str>>>(line_from(mut c, mut got, 3_000)) ?? out
+        if (try c.write_all(std.bytes.of_str("{\"op\":\"check\",\"words\":[${std.text.join([std.json.encode(w) for w in words], ",")}]}\n"))) is .Err(_) { lost = true; return out }
+        return std.json.decode<Vec<Vec<str>>>(line_from(mut c, mut got, mut lost, 3_000)) ?? out
     }
     for w in words {
         // `^` keeps a word from being taken as an order.
-        if (try c.write_all(std.bytes.of_str("^$w\n"))) is .Err(_) { return out }
+        if (try c.write_all(std.bytes.of_str("^$w\n"))) is .Err(_) { lost = true; return out }
         let bad: Vec<str> = []
         while true {
-            let l = line_from(mut c, mut got, 3_000)
+            let l = line_from(mut c, mut got, mut lost, 3_000)
             if l.is_empty() { break }
             if l.starts_with("#") { bad = [w.clone()] }
             if l.starts_with("&") && place(l, ": ", 0) is .Some(k) { bad = [w.clone()]; for g in std.text.split(l[k + 2..l.len()].clone(), ", ") { if bad.len() < 6 { bad.push(g.clone()) } } }
@@ -185,19 +192,54 @@ priv fn word_by_model(set: Settings, text: str) -> str needs { Machine } fails {
     if cut == 0 { said } else { said[0..cut].clone() }
 }
 
-priv fn word_by_mac(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, text: str) -> str needs { Machine } {
+priv fn word_by_mac(mut c: std.sys.IoChild, mut got: std.bytes.Bytes, mut lost: bool, text: str) -> str needs { Machine } {
     let begun = begun_word(text)
     if begun.len() < 2 { return "" }
-    if (try c.write_all(std.bytes.of_str("{\"op\":\"more\",\"text\":${std.json.encode(text)},\"word\":${std.json.encode(begun)}}\n"))) is .Err(_) { return "" }
-    for w in std.json.decode<Vec<str>>(line_from(mut c, mut got, 3_000)) ?? [] { if w.len() > begun.len() && w.starts_with(begun) { return w[begun.len()..w.len()].clone() } }
+    if (try c.write_all(std.bytes.of_str("{\"op\":\"more\",\"text\":${std.json.encode(text)},\"word\":${std.json.encode(begun)}}\n"))) is .Err(_) { lost = true; return "" }
+    for w in std.json.decode<Vec<str>>(line_from(mut c, mut got, mut lost, 3_000)) ?? [] { if w.len() > begun.len() && w.starts_with(begun) { return w[begun.len()..w.len()].clone() } }
     ""
 }
 
 /// The program beside the line. The chat writes what is typed into `typing`,
-/// this answers in `typed`, and ends when the first is gone or the chat is.
+/// this answers in `typed`. One serves a chat from line to line: it ends when
+/// the chat's program or folder is gone, or after a while without a line.
 pub fn words_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    words_alone(desk_of(name), name, root, owner, WORDS_PATIENCE)?
+}
+
+/// How long a helper waits for the next line before it ends.
+priv const WORDS_PATIENCE: i64 = 300_000_000_000
+
+/// Another helper already serves this desk: then nothing is read or started.
+priv fn words_alone(desk: str, name: str, root: str, owner: i32, patience: i64) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
+    let found = std.sys.Fs.try_lock_path(std.path.join(desk, "words.lock"))?
+    match move found {
+        .None => 0,
+        .Some(lock) => {
+            defer lock.release()
+            words_serve(desk, name, root, owner, patience)?
+        },
+    }
+}
+
+/// Learns what this chat was asked after the first `heard` lines, as
+/// `asked_before` would list it. Gives back the newest line.
+pub fn Habits.catch_up(mut h: Habits, asked: [Exchange], heard: u64, newest: str) -> str {
+    let last = newest.clone()
+    for k in std.num.min(heard, asked.len())..asked.len() {
+        if asked[k].asked == last { continue }
+        h.learn(asked[k].asked)
+        last = asked[k].asked.clone()
+    }
+    last
+}
+
+priv fn turns_stamp(desk: str) -> (u64, i64) needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(std.path.join(desk, "turns.jsonl"))) { .Ok(x) => (x.len, x.modified.ns), .Err(_) => (0, 0) }
+}
+
+priv fn words_serve(desk: str, name: str, root: str, owner: i32, patience: i64) -> u8 needs { Machine } fails { Failed, std.sys.IoError } {
     let set = settings(root, "")?
-    let desk = desk_of(name)
     let way = word_way(set)
     let spell = (set.value("chat", "spelling") ?? std.json.Value.Bool(true)).as_bool() ?? true
     let (kind, words) = speller_command()
@@ -206,31 +248,68 @@ pub fn words_keep(name: str, root: str, owner: i32) -> u8 needs { Machine } fail
     let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
     defer std.sys.IoChild.abort(move c)
     let got = std.bytes.Bytes.new()
+    let lost = false
     // It says who it is first.
-    if kind == "ispell" { let _ = line_from(mut c, mut got, 3_000) }
-    let habits = Habits.of(asked_before(root))
+    if kind == "ispell" { let _ = line_from(mut c, mut got, mut lost, 3_000) }
+    let past = asked_before(root)
+    let habits = Habits.of(past)
+    let newest: str = if past.is_empty() { "" } else { past[past.len() - 1].clone() }
+    let stamp = turns_stamp(desk)
+    let heard = exchanges(name).len()
     let known: std.Map<str, Vec<str>> = std.Map.new()
     let last: str = ""
     let quiet: u64 = 0
+    let idle_since: i64 = 0
     while Posix.alive(owner) {
-        let now = file_text(std.path.join(desk, "typing")) ?? break
+        let .Some(now) = file_text(std.path.join(desk, "typing")) else {
+            // The line ended. Its answer must not pass for one to the next line.
+            let at = std.sys.Clock.wall().ns
+            if idle_since == 0 {
+                idle_since = at
+                last = ""
+                let _ = try std.sys.Fs.remove(std.path.join(desk, "typed"))
+            }
+            // A speller that is behind or gone serves no other line.
+            if lost || at - idle_since >= patience || !(std.sys.Fs.exists(desk) ?? false) { break }
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
+        if idle_since != 0 {
+            // A new line: settings may have changed since the last one.
+            idle_since = 0
+            set = settings(root, "")?
+            way = word_way(set)
+            spell = (set.value("chat", "spelling") ?? std.json.Value.Bool(true)).as_bool() ?? true
+        }
         if now == last { quiet += 1; std.sys.Clock.sleep(std.time.millis(if quiet > 200 { 200 } else { 20 })); continue }
         last = now
         quiet = 0
         let read = try std.json.decode<Typing>(last)
         let .Ok(t) = read else { continue }
+        let turns = turns_stamp(desk)
+        if turns != stamp {
+            stamp = turns
+            let asked = exchanges(name)
+            if asked.len() > heard { newest = habits.catch_up(asked, heard, newest) } else {
+                // Turns were taken back: what came after them is not known by its place.
+                let all = asked_before(root)
+                habits = Habits.of(all)
+                newest = if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+            }
+            heard = asked.len()
+        }
         let help = Helped { n: t.n }
         if t.at == t.text.len() && way != "off" {
             if way == "auto" || way == "own" { help.ghost = habits.next(t.text); help.by = "own" }
-            if help.ghost.is_empty() && kind == "mac" && (way == "auto" || way == "mac") { help.ghost = word_by_mac(mut c, mut got, t.text); help.by = "mac" }
+            if help.ghost.is_empty() && !lost && kind == "mac" && (way == "auto" || way == "mac") { help.ghost = word_by_mac(mut c, mut got, mut lost, t.text); help.by = "mac" }
             if way == "model" { help.ghost = word_by_model(set, t.text) ?? ""; help.by = "model" }
         }
         if spell {
             // What the person writes again and again is a word of theirs.
             let all = [w.clone() for w in prose(t.text, t.at) if (habits.words.get(std.text.lower(w)) ?? 0) < 3]
-            let new = [w.clone() for w in all if (try known.get(w)) is .Err(_)]
-            let bad = misspelt(mut c, mut got, kind, new)
-            for w in new { known.insert(w.clone(), []) }
+            let new = [w.clone() for w in all if !lost && (try known.get(w)) is .Err(_)]
+            let bad = misspelt(mut c, mut got, mut lost, kind, new)
+            if !lost { for w in new { known.insert(w.clone(), []) } }
             for b in bad { known.insert(b[0].clone(), b.clone()) }
             for w in all { let b = known.get(w) ?? []; if !b.is_empty() { help.wrong.push(b.clone()) } }
         }
@@ -336,7 +415,8 @@ priv fn ways_shown(root: str, text: str, past: [str]) -> Vec<str> needs { Machin
             .Ok(c) => {
                 let got = std.bytes.Bytes.new()
                 let at = std.sys.Clock.wall().ns
-                let word = word_by_mac(mut c, mut got, text)
+                let lost = false
+                let word = word_by_mac(mut c, mut got, mut lost, text)
                 std.sys.IoChild.abort(move c)
                 out.push("mac    ${plain(text)}\x1b[2m${plain(word)}\x1b[22m  ${(std.sys.Clock.wall().ns - at) / 1_000_000} ms")
             },

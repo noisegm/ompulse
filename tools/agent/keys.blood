@@ -28,7 +28,7 @@ pub struct Help { current_model: str = "", planning: bool = false, pub veils: bo
 /// The empty filter introduces commands. Keep the same trailing space as
 /// the command table so Tab inserts a whole word.
 priv fn command_choices(word: str, commands: [str], limit: u64) -> Vec<str> {
-    if word != "/" { return like_most(limit, [c.clone() for c in commands], word) }
+    if word != "/" { return like_most(limit, commands, word) }
     let choices: Vec<str> = []
     for c in ["/model ", "/login ", "/settings ", "/plan ", "/goal ", "/resume ", "/git ", "/help "] {
         if choices.len() < limit && one_of(commands, c) { choices.push(c.clone()) }
@@ -108,7 +108,10 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
     // What Tab has gone through, and where it is in it.
     let offers: Vec<str> = []
     let turn: u64 = 0
-    let files: Option<Vec<str>> = .None
+    let files = NameFits {}
+    // Git, while it looks for them.
+    let looking: Vec<std.sys.IoChild> = []
+    defer names_end(move looking)
     // What the helper was last told, and whether it has answered.
     let told: str = ""
     let n: u64 = 0
@@ -257,8 +260,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                 }
                 for k in 0..near.len() { extra.push(menu_row(near[k], cols, help, !line.home_menu.is_empty() && k == line.home_index)) }
             } else if show && offers.is_empty() && word.len() > 1 && word.starts_with("@") {
-                if files is .None { files = .Some(names_here(root)) }
-                let near = like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())
+                let near = file_fits(mut files, mut looking, line.ways.shown, word[1..word.len()].clone(), root, 0)
                 if home && line.at == line.text.len() {
                     line.rank_choices(mut near, true)
                     line.home_menu = ["@$n " for n in near]
@@ -340,8 +342,7 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
                     line.put(sure)
                     if !sure.is_empty() || word.len() < 2 && word != "/" { continue }
                     let at = word.starts_with("@")
-                    if at && files is .None { files = .Some(names_here(root)) }
-                    offers = if at { ["@$n " for n in like_most(line.ways.shown, files ?? [], word[1..word.len()].clone())] } else { command_choices(word, commands, line.ways.shown) }
+                    offers = if at { ["@$n " for n in file_fits(mut files, mut looking, line.ways.shown, word[1..word.len()].clone(), root, 3_000_000_000)] } else { command_choices(word, commands, line.ways.shown) }
                     if offers.is_empty() { continue }
                 }
                 line.swap_word(offers[turn % offers.len()])
@@ -430,7 +431,9 @@ priv fn type_line(mut line: Line, typed: std.sync.Shared<std.sync.Mutex<Vec<u8>>
             if !running { running = true; words_begin(me, std.path.file_name(desk) ?? "", root) }
         }
         let bytes = std.bytes.Bytes.new()
-        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits || spoken.on { 25_000_000 } else { 200_000_000 }, true)
+        let got = try std.sys.read_fd_within(0, "the terminal", mut bytes, if waits || spoken.on || !looking.is_empty() { 25_000_000 } else { 200_000_000 }, true)
+        // Whatever the word is by now: what Git says is taken in to its end.
+        if !looking.is_empty() { names_come(mut files, mut looking, root, 0) }
         if waits && (try std.json.decode<Helped>(file_text(std.path.join(desk, "typed")) ?? "")) is .Ok(h) && h.n == n {
             waits = false
             line.offer = h.ghost.clone()
@@ -493,37 +496,95 @@ priv fn hooked_take(desk: str, mut line: Line, bytes: [u8]) -> Asked needs { Mac
     .Nothing
 }
 
-/// The files Git knows of in the project, for `@`.
-priv fn names_here(root: str) -> Vec<str> needs { Machine } {
-    let cmd = std.sys.command("git")
-    for a in ["-C", root.clone(), "ls-files", "-co", "--exclude-standard"] { std.sys.arg(mut cmd, a) }
-    cmd.stdout = .Capture
-    cmd.stderr = .Null
-    cmd.timeout_ns = 3_000_000_000
-    let ran = try std.sys.Process.run_status(cmd)
-    match ran { .Ok(r) => { let all = std.text.lines(r.stdout); all.truncate(50_000); [a.clone() for a in all] }, .Err(_) => [] }
+/// The files for `@` while one line is typed, and those that fit the word that
+/// was looked up last. The line is drawn several times a second. Git looks
+/// through the folder by itself: on a disk that was not read lately that takes
+/// seconds, in which one types on.
+priv struct NameFits { all: Option<Vec<str>> = .None, most: u64 = 0, word: str = "", near: Vec<str> = [], said: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// The names that fit, or none while Git has not said them within `wait_ns`.
+priv fn file_fits(mut f: NameFits, mut looking: Vec<std.sys.IoChild>, most: u64, word: str, root: str, wait_ns: u64) -> Vec<str> needs { Machine } {
+    if f.all is .None { names_come(mut f, mut looking, root, wait_ns) } else if f.word == word && f.most == most { return f.near.clone() }
+    if f.all is .Some(all) { f.near = like_most(most, all, word) } else { return [] }
+    f.word = word.clone()
+    f.most = most
+    f.near.clone()
 }
 
-/// The six that fit best: all letters of `word` are in them, in this order.
-pub fn like(names: Vec<str>, word: str) -> Vec<str> { like_most(6, names, word) }
-
-pub fn like_most(most: u64, names: Vec<str>, word: str) -> Vec<str> {
-    let low = std.text.lower(word)
-    let best: Vec<(u64, str)> = []
-    for n in names {
-        let here = std.text.lower(n)
-        let k: u64 = 0
-        let last: u64 = 0
-        for i in 0..here.len() { if k < low.len() && here.byte(i) == low.byte(k) { k += 1; last = i } }
-        if k < low.len() { continue }
-        // In one piece, near the end and short is better.
-        let from = if (try std.text.find(here, low)) is .Ok(p) { if p == 0 || here.byte(p - 1) == 47 { 0 } else { 1_000 } } else { 10_000 }
-        best.push((from + here.len() - last + here.len(), n.clone()))
+/// Reads on in what Git says of the files it knows of in the project.
+priv fn names_come(mut f: NameFits, mut looking: Vec<std.sys.IoChild>, root: str, wait_ns: u64) needs { Machine } {
+    let child = match (try looking.pop()) {
+        .Ok(c) => c,
+        .Err(_) => {
+            let cmd = std.sys.command("git")
+            for a in ["-C", root.clone(), "ls-files", "-co", "--exclude-standard"] { std.sys.arg(mut cmd, a) }
+            cmd.timeout_ns = 30_000_000_000
+            std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) ?? { f.all = .Some([]); return }
+        },
     }
-    best.sort_by_key({ b => b.0 })
-    let out: Vec<str> = []
-    for b in best { if out.len() < most { out.push(b.1.clone()) } }
-    out
+    let until = std.sys.Clock.wall().ns + wait_ns.to_i64()
+    while true {
+        let left = std.num.max(until - std.sys.Clock.wall().ns, 0).to_u64()
+        match (try child.read_stdout_within(mut f.said, left)) {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => if !(e.kind is .TimedOut) { break } else if left == 0 { looking.push(move child); return },
+        }
+    }
+    child.abort()
+    let all = std.text.lines(std.text.from_utf8_lossy(f.said.view_of()))
+    all.truncate(50_000)
+    f.all = .Some(all)
+    f.said.clear()
+}
+
+priv fn names_end(move looking: Vec<std.sys.IoChild>) needs { Machine } { for child in move looking { child.abort() } }
+
+/// The six that fit best: all letters of `word` are in them, in this order.
+pub fn like(names: [str], word: str) -> Vec<str> { like_most(6, names, word) }
+
+pub fn like_most(most: u64, names: [str], word: str) -> Vec<str> {
+    if most == 0 { return [] }
+    let low = std.text.lower(word)
+    // The best so far with their places, the best first; of equals the earlier.
+    let best: Vec<(u64, u64)> = []
+    for n in 0..names.len() {
+        let score = likeness(names[n], low) ?? continue
+        if best.len() == most { if score >= best[most - 1].0 { continue }; best.truncate(most - 1) }
+        let k = best.len()
+        best.push((score, n))
+        while k > 0 && best[k - 1].0 > score { best[k] = best[k - 1]; k -= 1 }
+        best[k] = (score, n)
+    }
+    [names[b.1].clone() for b in best]
+}
+
+/// How far a name is from a word in small letters; none when not all of its
+/// letters are in the name in this order.
+priv fn likeness(name: str, low: str) -> Option<u64> {
+    let n: [u8] = name
+    for b in n { if b >= 128 { return likeness_of(std.text.lower(name), low, false) } }
+    likeness_of(name, low, true)
+}
+
+/// The same for a name in small letters, or one of ASCII with `capitals`.
+priv fn likeness_of(name: str, low: str, capitals: bool) -> Option<u64> {
+    let n: [u8] = name
+    let w: [u8] = low
+    let k: u64 = 0
+    let last: u64 = 0
+    for i in 0..n.len() {
+        if k == w.len() { break }
+        if (if capitals && n[i] >= 65 && n[i] <= 90 { n[i] + 32 } else { n[i] }) == w[k] { k += 1; last = i }
+    }
+    if k < w.len() { return .None }
+    // In one piece, near the end and short is better.
+    let from: u64 = 10_000
+    for p in 0..n.len() + 1 - w.len() {
+        let j: u64 = 0
+        while j < w.len() && (if capitals && n[p + j] >= 65 && n[p + j] <= 90 { n[p + j] + 32 } else { n[p + j] }) == w[j] { j += 1 }
+        if j == w.len() { from = if p == 0 || n[p - 1] == 47 { 0 } else { 1_000 }; break }
+    }
+    .Some(from + n.len() - last + n.len())
 }
 
 pub fn first_columns(text: str, room: u64) -> str {

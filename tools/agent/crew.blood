@@ -191,7 +191,11 @@ priv fn hand_in(folder: str) -> Hand needs { std.sys.Fs } fails { Failed } {
 priv fn at_work(folder: str) -> bool needs { Machine } {
     // The post first: a helper says "working" before it takes it.
     let post = has_post(folder)
-    let s = standing(folder)
+    works(folder, post, standing(folder))
+}
+
+/// The same for a record already read; `post` must have been looked for first.
+priv fn works(folder: str, post: bool, s: Standing) -> bool needs { Machine } {
     let sent = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(folder, "sent")) ?? "0") ?? 0
     Posix.alive(s.pid) && (s.state == "working" || post) || post && Posix.alive(sent.to_i32())
 }
@@ -556,12 +560,32 @@ pub fn Shop.hand_line(s: Shop, name: str) -> str needs { Machine } {
     "$name  $state${if h.write { if has { ", merged" } else { ", writes" } } else { "" }}${if run_setting(s.root, "task", "show_resolved_model_badge") is .Some(v) && (v.as_bool() ?? false) && !h.model.is_empty() { "  [${h.model}]" } else { "" }}${if st.cost > 0.0 { ", $$${std.text.fmt_f64_fixed(st.cost, 3)}" } else { "" }}  ${one_line(h.task(), 80)}$last"
 }
 
+/// The last `most` lines of a file, read from its end: a helper's log holds
+/// every tool's input and grows for as long as it works. A line longer than
+/// `step` is read by reaching further back.
+priv fn last_lines(path: str, most: u64, step: u64 = 65_536) -> Vec<str> needs { std.sys.Fs } {
+    let size = match (try std.sys.Fs.stat(path)) { .Ok(x) => x.len, .Err(_) => return [] }
+    let want = step
+    while true {
+        let from = if size > want { size - want } else { 0 }
+        let got = std.bytes.Bytes.new()
+        let read = try { let fd = std.sys.Fs.open(path, .Read)?; defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.read_at(fd, from, size - from, mut got)? }
+        if read is .Err(_) { return [] }
+        // Reached into the middle of the file, the first line is only a part.
+        let start: u64 = 0
+        if from > 0 { while start < got.len() { start += 1; if got.view_of()[start - 1] == 10 { break } } }
+        let all = std.text.lines(std.text.from_utf8_lossy(got.view_of()[start..got.len()]))
+        if from == 0 || all.len() >= most { return [all[k].clone() for k in std.num.max(all.len(), most) - most..all.len()] }
+        want *= 4
+    }
+    []
+}
+
 /// The last things it did.
 priv fn Shop.hand_steps(s: Shop, name: str, most: u64) -> Vec<str> needs { Machine } {
-    let all = std.text.lines(std.sys.Fs.read_text(std.path.join(s.crew_folder(), "$name/log.jsonl")) ?? "")
     let out: Vec<str> = []
-    for k in std.num.max(all.len(), most) - most..all.len() {
-        let v = std.json.Value.parse(all[k]) ?? continue
+    for line in last_lines(std.path.join(s.crew_folder(), "$name/log.jsonl"), most) {
+        let v = std.json.Value.parse(line) ?? continue
         let i = dig(v, ["input"])
         let on = ""
         for key in ["command", "path", "query", "pattern"] { if on.is_empty() { on = text_at(i, key) } }
@@ -579,11 +603,14 @@ pub fn Shop.hands_seen(s: Shop) -> Vec<OmpWork> needs { Machine } {
         let folder = std.path.join(s.crew_folder(), name)
         let h = hand_in(folder) ?? continue
         let about = plain(one_line(h.task(), 200))
-        if at_work(folder) {
+        // Looked for before the record is read, which is then read once.
+        let post = has_post(folder)
+        let st = standing(folder)
+        if works(folder, post, st) {
             let steps = s.hand_steps(name, 1)
             let began = match (try std.sys.Fs.stat(std.path.join(folder, "hand.json"))) { .Ok(x) => x.modified.ns, .Err(_) => now }
             busy.push(OmpWork { kind: "agent", name: plain(name), detail: if steps.is_empty() { about } else { "$about · ${plain(steps[0])}" }, state: "running", ms: ms_since(began, now) })
-        } else { rest.push(OmpWork { kind: "agent", name: plain(name), detail: about, state: if standing(folder).state == "done" { "done" } else { "failed" } }) }
+        } else { rest.push(OmpWork { kind: "agent", name: plain(name), detail: about, state: if st.state == "done" { "done" } else { "failed" } }) }
     }
     for x in rest { busy.push(x.clone()) }
     busy

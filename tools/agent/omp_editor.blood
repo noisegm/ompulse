@@ -103,6 +103,7 @@ fn View.publish_events(mut v: View, start_turn: bool = false) needs { Machine, s
         // The first frame creates the editor, so it needs the whole transcript.
         v.event_base = 0
     }
+    v.local_thought_text(false)
     let props = OmpDock {
         text: "", cursor: 0, ghost: "", chat: true, busy: true,
         bar: omp_dock_bar(), work: omp_work(), event_base: v.event_base, root: v.root.clone(),
@@ -113,6 +114,8 @@ fn View.publish_events(mut v: View, start_turn: bool = false) needs { Machine, s
     v.dock_seq += 1
     let wire = omp_editor_frame(props, v.dock_seq)
     try { std.sys.Stdio.write_out(wire)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "cannot write to the terminal: ${kind.message()}" } }
+    v.frames.pending = false
+    v.frames.sent = omp_millis()
 }
 
 /// The last provider report is a snapshot of the active context. Summing

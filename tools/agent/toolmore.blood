@@ -165,10 +165,18 @@ pub fn Shop.tool_wait_limit(s: Shop, desk: str) -> u64 needs { Machine } {
     if std.sys.Fs.exists(std.path.join(desk, "waited_idle")) ?? false { 240_000 } else { 5_000 }
 }
 
-/// `wait`: blocks until a job or a helper of this chat ends, or a message comes.
+/// Whether a job's figures are to be looked at again: at once, and then once a
+/// second, since each look loads the settings and may read the whole log.
+pub fn figures_due(mut looked: std.Map<str, i64>, job: str, now: i64) -> bool {
+    if now - (looked.get_cloned(job) ?? 0i64) < 1_000_000_000 { return false }
+    let _ = looked.insert(job.clone(), now)
+    true
+}
+
 /// The batch a helper with `wake: all` is in, or "".
 priv fn Shop.wake_group(s: Shop, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(s.desk(), "crew/$name/group")) ?? "" }
 
+/// `wait`: blocks until a job or a helper of this chat ends, or a message comes.
 pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let own = s.jobs_folder()
     let jobs: Vec<(str, str)> = [(k.name.clone(), k.base.clone()) for k in known_jobs(s.root) if k.base.starts_with("$own/") && !(std.sys.Fs.exists("${k.base}.heard") ?? false)]
@@ -180,9 +188,10 @@ pub fn Shop.tool_wait(s: Shop) -> str needs { Machine } fails { Failed } {
     let mark = std.path.join(desk, "waited_idle")
     let counted: std.Map<str, u64> = std.Map.new()
     let since: std.Map<str, i64> = std.Map.new()
+    let looked: std.Map<str, i64> = std.Map.new()
     while true {
         for j in jobs {
-            s.widget_author(j.1)
+            if figures_due(mut looked, j.1, std.sys.Clock.wall().ns) { s.widget_author(j.1) }
             if !job_goes(j.1) {
                 let _ = try std.sys.Fs.remove(mark)
                 return s.job("{\"action\":\"output\",\"name\":${std.json.encode(j.0)}}")?
