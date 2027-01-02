@@ -128,9 +128,18 @@ priv fn within(path: str, folder: str) -> bool {
     f == "." || path == f || path.starts_with("$f/")
 }
 
+/// The words for a command whose output is taken as data. Its warnings are
+/// kept apart, and told only if it fails: Apple's git prints one each time it
+/// cannot write its cache.
+priv fn without_warnings(words: [str]) -> Vec<str> {
+    let all: Vec<str> = ["/bin/bash", "-c", r#""$@" 2> "$TMPDIR/warnings" || { code=$?; cat "$TMPDIR/warnings"; exit $code; }"#, "without_warnings"]
+    for w in words { all.push(w.clone()) }
+    all
+}
+
 /// What the plan covers now, what it leaves out, and a mark of it all.
 priv fn scan_sources(shop: Shop, p: ScanPlan) -> (Vec<Source>, Vec<str>, str) needs { Machine } fails { Failed } {
-    let listed = shop.run(["/bin/bash", "-c", LISTED.clone(), "listed", p.target_kind.clone(), p.base_revision.clone(), p.head_revision.clone()], 300)?
+    let listed = shop.run(without_warnings(["/bin/bash", "-c", LISTED.clone(), "listed", p.target_kind.clone(), p.base_revision.clone(), p.head_revision.clone()]), 300)?
     if listed.code != 0 { fail Failed { why: "cannot list the files: ${clip(std.text.trim(listed.text), 600)}" } }
     let shut = shop.closed()
     let kept: Vec<Source> = []
@@ -186,7 +195,7 @@ pub fn plan_scan(given: ScanPlan) -> ScanPlan needs { Machine } fails { Failed }
 
 priv fn pin(shop: Shop, given: ScanPlan) -> ScanPlan needs { Machine } fails { Failed } {
     let p = given.clone()
-    let inside = shop.run(["/usr/bin/git", "rev-parse", "--show-toplevel"], 60)?
+    let inside = shop.run(without_warnings(["/usr/bin/git", "rev-parse", "--show-toplevel"]), 60)?
     if inside.code != 0 { fail Failed { why: "a scan needs a Git repository" } }
     for x in [p.include_paths.clone(), p.exclude_paths.clone(), p.knowledge_base_paths.clone()] {
         for path in x {
@@ -199,12 +208,12 @@ priv fn pin(shop: Shop, given: ScanPlan) -> ScanPlan needs { Machine } fails { F
         if p.base_revision.is_empty() || p.head_revision.is_empty() { fail Failed { why: "ref_diff needs base_revision and head_revision" } }
         for which in [0u64, 1] {
             let rev = if which == 0 { p.base_revision.clone() } else { p.head_revision.clone() }
-            let got = shop.run(["/usr/bin/git", "rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"], 60)?
+            let got = shop.run(without_warnings(["/usr/bin/git", "rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"]), 60)?
             if got.code != 0 { fail Failed { why: "there is no revision $rev" } }
             if which == 0 { p.base_revision = std.text.trim(got.text) } else { p.head_revision = std.text.trim(got.text) }
         }
     } else { p.base_revision = ""; p.head_revision = "" }
-    let head = shop.run(["/usr/bin/git", "rev-parse", "--verify", "--quiet", "HEAD"], 60)?
+    let head = shop.run(without_warnings(["/usr/bin/git", "rev-parse", "--verify", "--quiet", "HEAD"]), 60)?
     p.head = if head.code == 0 { std.text.trim(head.text) } else { "unborn" }
     if !p.account.is_empty() {
         if !(p.engine is .Local) { fail Failed { why: "account chooses a stored key of a server; this engine signs in by itself" } }
@@ -323,9 +332,9 @@ priv fn review_all(folder: str, mut scan: SecScan, shop: Shop, me: str) needs { 
         tree = std.path.join(shop.scratch, "tree")
         let _ = shop.told(["/bin/bash", "-c", "mkdir -p -- \"$$2\" && git archive \"$$1\" | tar -x -C \"$$2\"", "tree", p.head_revision.clone(), tree.clone()])?
         for x in excluded { if x.ends_with(" (closed)") { let _ = shop.told(["/bin/rm", "-rf", "--", std.path.join(tree, x[0..x.len() - 9].clone())])? } }
-        change = shop.told(["/usr/bin/git", "diff", "--no-ext-diff", "--no-textconv", p.base_revision.clone(), p.head_revision.clone(), "--"])?
+        change = shop.told(without_warnings(["/usr/bin/git", "diff", "--no-ext-diff", "--no-textconv", p.base_revision.clone(), p.head_revision.clone(), "--"]))?
     } else if p.target_kind == "working_tree" {
-        change = shop.told(["/bin/bash", "-c", CHANGES.clone(), "changes", "HEAD"])?
+        change = shop.told(without_warnings(["/bin/bash", "-c", CHANGES.clone(), "changes", "HEAD"]))?
     }
     let knowledge: str = ""
     for k in p.knowledge_base_paths { knowledge.push("\n\nWhat the owner says of this project ($k):\n\n${clip(shop.text_of(k)?, 40_000)}") }
