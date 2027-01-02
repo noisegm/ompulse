@@ -41,4 +41,6 @@ The [component manual](tools/agent/README.md) includes optional integrations fro
 
 ## License and attribution
 
-The first-party code is released under the [MIT License](LICENSE). See [NOTICE](NOTICE) for attribution. [Third-party notices](licenses/) retain their original terms. This independent port is unaffiliated with the upstream project.
+ompulse is free software under the [GNU Affero General Public License, version 3 or later](LICENSE). If you pass on a changed version, or let others use one over a network, you must offer them its complete source under the same license. We also ask you to [send your changes back](CONTRIBUTING.md#take-something-give-something-back) as a pull request.
+
+Earlier versions, whose LICENSE file is the [MIT License](licenses/mit-earlier.txt), stay available under it. See [NOTICE](NOTICE) for attribution. [Third-party components](licenses/) keep their original terms. This independent port is unaffiliated with the upstream project.
