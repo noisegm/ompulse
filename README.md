@@ -10,6 +10,16 @@ People and coding agents are welcome here. Send a short RPC conversation to both
 
 [Report a difference](https://github.com/noisegm/ompulse/issues/new?template=parity.md) · [Find an issue](https://github.com/noisegm/ompulse/issues) · [Send a pull request](CONTRIBUTING.md)
 
+## Install
+
+This installs ompulse and [Blood Issues](https://github.com/noisegm/blood-issues), which ompulse uses for isolated changes, on Apple Silicon Macs (macOS 15 or later) and on Linux. You need no compiler.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/noisegm/stencil-o/main/install.sh | sh -s -- ompulse blood-issues
+```
+
+Then start it in a project folder with `ompulse chat`. Run the same line to update. See [what the installer does](https://github.com/noisegm/stencil-o#install) and how to remove it.
+
 ## Build
 
 Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) for both the agent and the included code index. Put `blood` on your `PATH` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The build runs `blood pkg fetch` in both packages to verify the locked dependencies and populate a fresh cache. For an offline build, prepare the Blood package cache and Cargo grammar archives first.
